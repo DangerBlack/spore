@@ -224,6 +224,12 @@ enforces this. On a gate that shows every site from its own address, a site
 with scripts on can already do far more, so there it is a courtesy. See
 [spec/apps.md](spec/apps.md) and [SECURITY.md](SECURITY.md).
 
+[`example-music/`](example-music/) is a complete one: **Mycelium**, a music
+player that keeps a library of albums, each a torrent of its own, and plays
+them from the swarm. Drop it onto a gate like any site; its README says how
+to try it and what an app has to do differently (no `<form>`, and a banner
+for when scripts are off).
+
 ## Updating a site
 
 A magnet is the hash of its content, so editing a site gives it a new address.
@@ -635,6 +641,7 @@ release/            that list, and its signature once the release key signs it
 spec/               protocol drafts, for anyone writing a second gate
 WHY_IPFS.md         how Spore differs from IPFS, measured rather than argued
 example-site/       the Spore whitepaper, published through Spore
+example-music/      Mycelium, a music player that reads albums from other torrents
 ```
 
 There is no build step and no dependency to install. Clone it, serve the

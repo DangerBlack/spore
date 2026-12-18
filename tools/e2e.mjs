@@ -203,7 +203,10 @@ async function run () {
     () => document.getElementById('status').textContent === 'Nothing open',
     { timeout: 20_000 })
   check('the gate boots and the swarm client starts', true)
-  if (flag('--only-apps')) return checkApps(origin, '')
+  if (flag('--only-apps')) {
+    await checkApps(origin, '')
+    return checkMusicExample(origin)
+  }
 
   // The viewer must fill the window and the status bar must sit on the bottom
   // edge. A `grid-template-rows` list once handed the free space to the status
@@ -451,6 +454,7 @@ async function run () {
     reopened === 'Scripts are on for this site.' && prompts.length === 0, reopened)
 
   await checkApps(origin, '')
+  await checkMusicExample(origin)
   await checkKeepingOffline(page, infoHash)
   await checkPublishingByDrop(page)
   await checkPublishingFromThePicker(page)
@@ -4704,6 +4708,75 @@ async function checkApps (gateOrigin, label) {
     check(`${label}apps: a refusal is answered, and the site is not asked again`,
       no?.ok === false && noAgain?.ok === false && asked.length === 1,
       `${JSON.stringify(no)} ${JSON.stringify(noAgain)} asked ${asked.length}`)
+  } finally {
+    await context.close()
+  }
+}
+
+/**
+ * example-music/, the app in the repository, published as it is: it must keep
+ * working as Spore changes, or it teaches the wrong thing.
+ */
+async function checkMusicExample (gateOrigin) {
+  const context = await browser.createBrowserContext()
+  const page = await context.newPage()
+  page.on('dialog', dialog => dialog.accept())
+  try {
+    await page.goto(gateOrigin + '/', { waitUntil: 'load' })
+    await page.waitForFunction(
+      () => document.getElementById('status').textContent === 'Nothing open', { timeout: 30_000 })
+    const { album, app } = await page.evaluate(async () => {
+      const rate = 8000
+      const wav = new DataView(new ArrayBuffer(44 + rate * 4))
+      const text = (at, s) => [...s].forEach((c, i) => wav.setUint8(at + i, c.charCodeAt(0)))
+      text(0, 'RIFF'); wav.setUint32(4, 36 + rate * 4, true); text(8, 'WAVE'); text(12, 'fmt ')
+      wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true)
+      wav.setUint32(24, rate, true); wav.setUint32(28, rate * 2, true); wav.setUint16(32, 2, true)
+      wav.setUint16(34, 16, true); text(36, 'data'); wav.setUint32(40, rate * 4, true)
+      for (let i = 0; i < rate * 2; i++) wav.setInt16(44 + i * 2, Math.sin(i / 7) * 3000, true)
+      const file = (parts, path) => { const f = new File(parts, path.split('/').pop()); f.fullPath = path; return f }
+      const { seedTorrent } = await import('/js/swarm.js')
+      const albumTorrent = await seedTorrent([
+        file([wav.buffer], 'Test Album/01 - First.wav'), file([wav.buffer], 'Test Album/02 - Second.wav')
+      ], { name: 'Test Album' })
+      const files = []
+      for (const name of ['index.html', 'app.js', 'style.css', 'README.md']) {
+        const res = await fetch(`/example-music/${name}`, { cache: 'no-store' })
+        files.push(file([await res.blob()], `example-music/${name}`))
+      }
+      return { album: albumTorrent.infoHash, app: (await seedTorrent(files, { name: 'example-music' })).infoHash }
+    })
+
+    await page.evaluate(h => { location.hash = h }, app)
+    const banner = await settle(page, () => document.getElementById('scripts-off')?.textContent ?? 'gone', t => /Turn scripts on/.test(t))
+    check('example-music: with scripts off it says to turn them on', /Turn scripts on/.test(banner), banner)
+
+    await page.click('#scripts-toggle')
+    const running = await settle(page, () => !document.getElementById('scripts-off') && !document.getElementById('app').hidden, ok => ok)
+    check('example-music: with scripts on the banner goes and the player shows', running === true)
+
+    let site = await siteFrame(page)
+    await site.$eval('#add-magnet', (input, h) => { input.value = h }, album)
+    await site.click('#add-button')
+    await site.waitForFunction(() => document.querySelectorAll('.track').length === 2, { timeout: 30_000 }).catch(() => {})
+    const shown = await site.evaluate(() => ({
+      title: document.getElementById('album-title').textContent,
+      tracks: [...document.querySelectorAll('.track-title')].map(t => t.textContent)
+    }))
+    check('example-music: adding the album lists it, tracks in order, titles cleaned',
+      shown.title === 'Test Album' && shown.tracks.join('|') === 'First|Second', JSON.stringify(shown))
+
+    await site.evaluate(() => document.querySelector('.track').click())
+    const played = await site.waitForFunction(() => {
+      const audio = document.getElementById('audio')
+      return !audio.paused && audio.currentTime > 0.3 && audio.currentTime
+    }, { timeout: 15_000 }).then(h => h.jsonValue(), () => 'not playing')
+    check('example-music: a track plays', typeof played === 'number', String(played))
+
+    // Back later: the library is kept.
+    await page.evaluate(() => { const v = document.getElementById('viewer'); v.src = v.src })
+    const kept = await settle(page, () => document.querySelector('.library-title')?.textContent, t => t === 'Test Album')
+    check('example-music: the library is still there after a reload', kept === 'Test Album', kept)
   } finally {
     await context.close()
   }
