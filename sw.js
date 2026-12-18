@@ -25,7 +25,7 @@
  * stale one is invisible: everything looks healthy and nothing works. The
  * Diagnostics panel compares the two and says so.
  */
-const VERSION = '2026-12-18.1'
+const VERSION = '2026-12-18.2'
 
 const WEBTORRENT_PREFIX = 'webtorrent/'
 const PORT_TIMEOUT_MS = 5000
@@ -92,7 +92,13 @@ function ownInfoHash () {
  * asked; on a content origin, relay.html and nothing else.
  */
 async function answeringWindows ({ includeUncontrolled }) {
-  if (!CONTENT_MODE) return self.clients.matchAll({ type: 'window', includeUncontrolled })
+  // Gate tabs only. A site's frame is a window client of this origin too; it
+  // runs no gate code, so it never answers and would only be waited for, and
+  // one with scripts on could answer in the gate's place.
+  if (!CONTENT_MODE) {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled })
+    return windows.filter(client => client.frameType === 'top-level')
+  }
   const relay = new URL('relay.html', self.registration.scope).pathname
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
   return windows.filter(client => new URL(client.url).pathname === relay)
@@ -394,12 +400,37 @@ async function requestFromPage (request) {
     // leaves the frame blank forever with nothing in the console — the reader
     // sees the viewer appear and stay empty, which is unreportable. A timeout
     // turns that into an error page that says what happened.
-    const timer = setTimeout(() => resolve(null), PAGE_TIMEOUT_MS)
-    const answer = value => { clearTimeout(timer); resolve(value) }
+    //
+    // Every gate tab is asked, and each has its own client: a tab that does not
+    // hold the torrent answers 404 at once. With a second Spore tab open, that
+    // answer used to win the race and the site showed WebTorrent's "404 - Not
+    // Found". So a 404 counts only once every tab has said so; the answers not
+    // used are closed rather than left open.
+    let waiting = windows.length
+    let notFound = null
+    let done = false
+    const finish = value => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (notFound && notFound !== value) closePort(notFound.port)
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(notFound), PAGE_TIMEOUT_MS)
 
     for (const client of windows) {
       const { port1, port2 } = new MessageChannel()
-      port1.onmessage = ({ data }) => answer({ data, port: port1 })
+      port1.onmessage = ({ data }) => {
+        const answer = { data, port: port1 }
+        waiting--
+        if (done) return closePort(port1)
+        if (data?.status === 404 && waiting > 0) {
+          if (notFound) closePort(port1)
+          else notFound = answer
+          return
+        }
+        finish(answer)
+      }
       client.postMessage({
         url: request.url,
         method: request.method,

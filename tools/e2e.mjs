@@ -4595,8 +4595,21 @@ async function checkApps (gateOrigin, label) {
     const tr = tracker ? `&tr=${encodeURIComponent(trackerURL)}` : ''
     const albumMagnet = `magnet:?xt=urn:btih:${album}&dn=album${tr}`
 
+    // A second Spore tab, idle, as a reader has after a reload or two. It has
+    // its own client without these torrents, and its 404 must not be the
+    // answer the site gets.
+    const idle = await context.newPage()
+    await idle.goto(gateOrigin + '/', { waitUntil: 'load' })
+    await idle.waitForFunction(
+      () => document.getElementById('status').textContent === 'Nothing open', { timeout: 30_000 })
+    // Back in front: Chrome holds a background tab's confirm() until it is.
+    await page.bringToFront()
+
     await page.evaluate(h => { location.hash = h }, player)
     let site = await siteFrame(page)
+    const shown = await settle(page, () => document.querySelector('h1')?.textContent, t => t === 'player')
+    check(`${label}apps: with another Spore tab open, the site is shown, not that tab's 404`,
+      shown === 'player', shown)
     const songURL = new URL(`/webtorrent/${album}/album/01.wav`, site.url()).href
 
     asked.length = 0
