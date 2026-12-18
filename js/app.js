@@ -42,6 +42,7 @@ import { watchForUpdates } from './updates.js'
 import {
   author, forgetAuthor, knownSeq, petname, rememberAuthor, rememberVersion, setPetname
 } from './authors.js'
+import { answerOpen } from './apps.js'
 import { Viewer, isSporeLink, linkLeaving, listenLast, probeSandbox, relayReport, sandboxWorks } from './viewer.js'
 
 const el = id => document.getElementById(id)
@@ -310,8 +311,13 @@ async function boot () {
       onLink: (infoHash, report) => {
         if (report?.relay === ui.viewer.frame.src && current?.torrent.infoHash === infoHash &&
           typeof report.href === 'string') offerLink(report.href)
+      },
+      onOpen: (infoHash, ask, port) => {
+        if (ask?.relay !== ui.viewer.frame.src) return
+        answerOpen({ site: infoHash, siteName: nameOf(infoHash), magnet: ask.magnet, port, scope: registration.scope })
       }
     })
+    if (!isolation) answerSitesOnThisOrigin(registration.scope)
     // On this origin the frame is readable, so the gate looks for itself.
     // `load` does not bubble, but it does pass the document on the way down,
     // which catches the frame even after `withoutSandbox` has replaced it.
@@ -605,6 +611,35 @@ function watchForRefusedFrames () {
 function showInViewer (infoHash, path, { scripts }) {
   if (!isolation) return ui.viewer.show(entryURL(infoHash, path), { scripts })
   return ui.viewer.showRelay(relayURL(infoHash, path, { scripts, sandbox: sandboxWorks() !== false }))
+}
+
+/**
+ * A site on the gate's own origin asking for another torrent (spec/apps.md).
+ * With isolation on, the relay passes these on instead, to `answerRelays`.
+ *
+ * Only the viewer's own document is heard, and the asking site is the torrent
+ * that document is served from, read from the frame itself: never a name the
+ * message carries.
+ */
+function answerSitesOnThisOrigin (scope) {
+  const base = new URL(`${TORRENT_PATH}/`, scope).pathname
+  window.addEventListener('message', event => {
+    if (event.data?.spore !== 'app/open') return
+    const frame = ui.viewer.frame.contentWindow
+    const [port] = event.ports
+    if (!frame || event.source !== frame || event.origin !== location.origin || !port) return
+    let path = ''
+    try { path = frame.location.pathname } catch { return }
+    if (!path.startsWith(base)) return
+    const site = path.slice(base.length).split('/')[0]
+    if (!/^[0-9a-f]{40}$/.test(site)) return
+    answerOpen({ site, siteName: nameOf(site), magnet: event.data.magnet, port, scope })
+  })
+}
+
+/** How the reader knows a site, for a question about it. */
+function nameOf (infoHash) {
+  return current?.torrent.infoHash === infoHash ? (current.torrent.name ?? infoHash) : infoHash
 }
 
 /**
@@ -1870,8 +1905,12 @@ site could:
 - use a publishing key kept on this device to sign in your name
 - stop Spore from showing sites in your other tabs while this one is open
 - change what Spore's own address bar and controls show you
+- send your IP address, and anything it reads here, to any server, through
+  Spore's own connections
 
-It still cannot send anything outside its own torrent over the network.
+Nothing on this gate can prevent that. Here, turning scripts on gives the site
+everything Spore has. A gate that shows each site from an address of its own
+does not have this problem.
 
 Only enable this for a site you would trust as much as Spore itself.`
 

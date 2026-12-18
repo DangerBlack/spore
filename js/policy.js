@@ -46,6 +46,54 @@ export function setScriptsAllowed (infoHash, allowed) {
   if (allowed) set.add(infoHash)
   else set.delete(infoHash)
   save(set)
+  // Only a site with scripts on can ask for another torrent, so the reads it
+  // was granted go when its scripts do. See spec/apps.md.
+  if (!allowed) forgetReads(infoHash)
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reading other torrents (spec/apps.md)                                       */
+/* -------------------------------------------------------------------------- */
+
+const READS_KEY = 'spore.reads-allowed'
+const INFOHASH = /^[0-9a-f]{40}$/
+
+/** @returns {Record<string, string[]>} site infohash → torrents it may read */
+function loadReads () {
+  try {
+    const stored = JSON.parse(localStorage.getItem(READS_KEY) ?? '{}')
+    return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
+  } catch {
+    return {} // unreadable storage must not mean "allow"
+  }
+}
+
+function saveReads (reads) {
+  try {
+    localStorage.setItem(READS_KEY, JSON.stringify(reads))
+  } catch {}
+}
+
+/** Whether the site `site` may read the files of torrent `other`. */
+export function readAllowed (site, other) {
+  if (!INFOHASH.test(site) || !INFOHASH.test(other)) return false
+  const granted = loadReads()[site]
+  return Array.isArray(granted) && granted.includes(other)
+}
+
+export function allowRead (site, other) {
+  if (!INFOHASH.test(site) || !INFOHASH.test(other)) return
+  const reads = loadReads()
+  const granted = Array.isArray(reads[site]) ? reads[site] : []
+  if (!granted.includes(other)) reads[site] = [...granted, other]
+  saveReads(reads)
+}
+
+export function forgetReads (site) {
+  const reads = loadReads()
+  if (!(site in reads)) return
+  delete reads[site]
+  saveReads(reads)
 }
 
 /** Answer the worker's policy questions. */
@@ -53,8 +101,12 @@ export function servePolicyQueries () {
   if (!navigator.serviceWorker) return
 
   navigator.serviceWorker.addEventListener('message', event => {
-    if (event.data?.type !== 'spore/policy-query') return
-    event.ports[0]?.postMessage({ scripts: scriptsAllowed(event.data.infoHash) })
+    if (event.data?.type === 'spore/policy-query') {
+      event.ports[0]?.postMessage({ scripts: scriptsAllowed(event.data.infoHash) })
+    }
+    if (event.data?.type === 'spore/grant-query') {
+      event.ports[0]?.postMessage({ read: readAllowed(event.data.site, event.data.infoHash) })
+    }
   })
 
   // A container that only ever gets `addEventListener` keeps its message queue

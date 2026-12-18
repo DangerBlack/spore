@@ -202,6 +202,17 @@ function show (src, { scripts, sandbox }) {
     }
   })
 
+  // A site asking for another torrent (spec/apps.md). Only the framed site is
+  // heard, and only its magnet and its port go up: the gate names the asking
+  // site from this relay's origin, never from what the site says.
+  window.addEventListener('message', event => {
+    if (event.source !== frame.contentWindow || event.origin !== location.origin) return
+    if (event.data?.spore !== 'app/open' || typeof event.data.magnet !== 'string') return
+    const [port] = event.ports
+    if (!port) return
+    parent.postMessage({ spore: RELAY.open, relay: location.href, magnet: event.data.magnet }, isolation.gate, [port])
+  })
+
   frame.src = src
   document.body.append(frame)
 }

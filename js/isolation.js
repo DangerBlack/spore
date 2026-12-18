@@ -17,7 +17,7 @@
  */
 
 import { CONTENT_ISOLATION, TORRENT_PATH } from './config.js'
-import { scriptsAllowed } from './policy.js'
+import { readAllowed, scriptsAllowed } from './policy.js'
 
 const INFOHASH = /^[0-9a-f]{40}$/
 
@@ -30,7 +30,8 @@ export const RELAY = {
   policy: 'relay/policy',
   shown: 'relay/shown',
   page: 'relay/page',
-  link: 'relay/link'
+  link: 'relay/link',
+  open: 'relay/open'
 }
 
 let problem = null
@@ -160,8 +161,10 @@ export function relayURL (infoHash, path, { scripts, sandbox }) {
  * @param {(infoHash: string, report: object) => void} options.onShown
  * @param {(infoHash: string, report: object) => void} options.onPage
  * @param {(infoHash: string, report: object) => void} options.onLink
+ * @param {(infoHash: string, ask: object, port: MessagePort) => void} options.onOpen
+ *   a site asking for another torrent (spec/apps.md)
  */
-export function answerRelays ({ server, scope, frame, onShown, onPage, onLink }) {
+export function answerRelays ({ server, scope, frame, onShown, onPage, onLink, onOpen }) {
   if (!isolation) return
 
   // Not rate-limited. A site with scripts on can send as many requests as it
@@ -169,7 +172,7 @@ export function answerRelays ({ server, scope, frame, onShown, onPage, onLink })
   // other site's data. A scripted page could burn its own tab anyway.
   window.addEventListener('message', event => {
     const kind = event.data?.spore
-    if (![RELAY.request, RELAY.policy, RELAY.shown, RELAY.page, RELAY.link].includes(kind)) return
+    if (!Object.values(RELAY).includes(kind)) return
 
     const infoHash = infoHashOf(event.origin)
     if (!infoHash || !event.source || event.source !== frame()) return
@@ -190,6 +193,10 @@ export function answerRelays ({ server, scope, frame, onShown, onPage, onLink })
     }
     if (kind === RELAY.link) {
       onLink(infoHash, event.data)
+      return
+    }
+    if (kind === RELAY.open) {
+      if (port) onOpen(infoHash, event.data, port)
       return
     }
     if (port) relayRequest(server, scope, infoHash, event.data.request, port)
@@ -220,9 +227,16 @@ function relayRequest (server, scope, infoHash, request, port) {
     return refuse(400, 'Unreadable request.')
   }
 
-  const prefix = `/${TORRENT_PATH}/${infoHash}/`
-  if (url.origin !== contentOrigin(infoHash) || !url.pathname.startsWith(prefix)) {
+  // The torrent asked for is read from the path; the site asking, from the
+  // origin. Another torrent than its own is answered only under a grant the
+  // reader gave, and never as a document. See spec/apps.md.
+  const target = url.pathname.split('/')[2] ?? ''
+  const prefix = `/${TORRENT_PATH}/${target}/`
+  if (url.origin !== contentOrigin(infoHash) || !INFOHASH.test(target) || !url.pathname.startsWith(prefix)) {
     return refuse(403, 'A site can only ask for its own files.')
+  }
+  if (target !== infoHash && (showsADocument(request.destination) || !readAllowed(infoHash, target))) {
+    return refuse(403, 'A site can only ask for its own files, and for torrents the reader let it read.')
   }
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return refuse(405, 'Only GET and HEAD.')
@@ -240,11 +254,20 @@ function relayRequest (server, scope, infoHash, request, port) {
   server.wrapRequest({
     data: {
       type: 'webtorrent',
-      url: new URL(`${TORRENT_PATH}/${infoHash}/${url.pathname.slice(prefix.length)}`, scope).href,
+      url: new URL(`${TORRENT_PATH}/${target}/${url.pathname.slice(prefix.length)}`, scope).href,
       method: request.method,
       headers: typeof range === 'string' ? { range } : {},
       destination: request.destination
     },
     ports: [port]
   })
+}
+
+/**
+ * Whether a request would show what it fetches as a page. A grant lets a site
+ * read another torrent's files, not frame its pages. Kept identical to
+ * `showsADocument` in sw.js, which cannot import this module.
+ */
+export function showsADocument (destination) {
+  return ['document', 'iframe', 'frame', 'object', 'embed'].includes(destination)
 }

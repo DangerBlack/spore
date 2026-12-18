@@ -167,7 +167,7 @@ try {
       results.push({ name: 'isolation suite completed', pass: false })
     }
   }
-  if (!flag('--only-isolation')) try {
+  if (!flag('--only-isolation') && !flag('--only-apps')) try {
     await runOlderBrowsers()
   } catch (err) {
     console.error('\nThe older-browser check itself broke:', describeBreak(err))
@@ -203,6 +203,10 @@ async function run () {
     () => document.getElementById('status').textContent === 'Nothing open',
     { timeout: 20_000 })
   check('the gate boots and the swarm client starts', true)
+  if (flag('--only-apps')) {
+    await checkApps(origin, '')
+    return checkMusicExample(origin)
+  }
 
   // The viewer must fill the window and the status bar must sit on the bottom
   // edge. A `grid-template-rows` list once handed the free space to the status
@@ -383,6 +387,27 @@ async function run () {
   check('CSP: egress stays on this origin even with scripts on',
     cspAfter.includes("connect-src 'self'"), cspAfter.match(/connect-src [^;]*/)?.[0])
 
+  // ...for the site's own requests. On this origin it can borrow the gate's,
+  // which may open a WebSocket to any host, because trackers live anywhere:
+  // the reason the warning says a scripted site can send the reader's IP
+  // anywhere. The local tracker stands in for a third party (another port is
+  // another origin). Recorded so the warning stays true, not as a defence.
+  if (tracker) {
+    const borrowed = await (await siteFrame(page)).evaluate(url => {
+      const attempt = make => new Promise(resolve => {
+        let socket
+        try { socket = make() } catch (err) { return resolve('refused: ' + err.name) }
+        socket.onopen = () => { socket.close(); resolve('open') }
+        socket.onerror = () => resolve('refused')
+        setTimeout(() => resolve('timeout'), 5000)
+      })
+      return Promise.all([attempt(() => new WebSocket(url)), attempt(() => new parent.WebSocket(url))])
+    }, trackerURL)
+    check('a scripted site cannot open a socket elsewhere itself', borrowed[0] !== 'open', borrowed[0])
+    check('but through the gate it shares an origin with, it can — as the shared-origin warning says',
+      borrowed[1] === 'open' && /IP address/.test(warning), borrowed[1])
+  }
+
   // Cross-torrent isolation, checked at its enforcement point. With scripts on
   // the site may fetch its own origin, so this is the strongest case: the
   // worker still has to refuse a read into a torrent that is not this one.
@@ -428,6 +453,8 @@ async function run () {
   check('re-opening the site keeps scripts on without asking again',
     reopened === 'Scripts are on for this site.' && prompts.length === 0, reopened)
 
+  await checkApps(origin, '')
+  await checkMusicExample(origin)
   await checkKeepingOffline(page, infoHash)
   await checkPublishingByDrop(page)
   await checkPublishingFromThePicker(page)
@@ -4508,6 +4535,253 @@ async function checkStuckViewerIsDetected (page) {
  * with scripts on cannot reach the gate's storage or worker, and that the gate
  * answers a content origin about its own torrent and no other.
  */
+/**
+ * A site reading another torrent: a player and an album, published apart
+ * (spec/apps.md). Run on both halves with the same site code, which is the
+ * point: the app asks its `parent`, and that is the gate on the shared origin
+ * and the relay with isolation on.
+ */
+async function checkApps (gateOrigin, label) {
+  // A context of its own: another gate tab on this origin would answer the
+  // worker too, without the player's torrent.
+  const context = await browser.createBrowserContext()
+  const page = await context.newPage()
+  const asked = []
+  let refuseNext = false
+  page.on('dialog', async dialog => {
+    asked.push(dialog.message())
+    if (refuseNext) { refuseNext = false; await dialog.dismiss() } else await dialog.accept()
+  })
+  try {
+    await page.goto(gateOrigin + '/', { waitUntil: 'load' })
+    await page.waitForFunction(
+      () => document.getElementById('status').textContent === 'Nothing open', { timeout: 30_000 })
+
+    const { album, player } = await page.evaluate(async () => {
+      // One second of a quiet tone, as a WAV any Chromium decodes.
+      const rate = 8000
+      const wav = new DataView(new ArrayBuffer(44 + rate * 2))
+      const text = (at, s) => [...s].forEach((c, i) => wav.setUint8(at + i, c.charCodeAt(0)))
+      text(0, 'RIFF'); wav.setUint32(4, 36 + rate * 2, true); text(8, 'WAVE'); text(12, 'fmt ')
+      wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true)
+      wav.setUint32(24, rate, true); wav.setUint32(28, rate * 2, true); wav.setUint16(32, 2, true)
+      wav.setUint16(34, 16, true); text(36, 'data'); wav.setUint32(40, rate * 2, true)
+      for (let i = 0; i < rate; i++) wav.setInt16(44 + i * 2, Math.sin(i / 5) * 4000, true)
+
+      const file = (parts, path, type) => {
+        const f = new File(parts, path.split('/').pop(), { type })
+        f.fullPath = path
+        return f
+      }
+      const { seedTorrent } = await import('/js/swarm.js')
+      const albumTorrent = await seedTorrent([
+        file([wav.buffer], 'album/01.wav', 'audio/wav'),
+        file(['<h1>a page of the album</h1>'], 'album/page.html', 'text/html')
+      ], { name: 'album' })
+      const playerTorrent = await seedTorrent([
+        file([`<h1>player</h1><p id="probe">off</p>
+          <script>document.getElementById('probe').textContent = 'on'</script>`], 'player/index.html', 'text/html'),
+        // Two files, or the torrent is a single file named after itself.
+        file(['h1 { color: teal }'], 'player/player.css', 'text/css')
+      ], { name: 'player' })
+      return { album: albumTorrent.infoHash, player: playerTorrent.infoHash }
+    })
+
+    // What the player runs, in the frame, to ask its parent.
+    const ask = (frame, magnet) => frame.evaluate(magnet => new Promise(resolve => {
+      const { port1, port2 } = new MessageChannel()
+      port1.onmessage = ({ data }) => resolve(data)
+      parent.postMessage({ spore: 'app/open', magnet }, '*', [port2])
+      setTimeout(() => resolve('no answer'), 15_000)
+    }), magnet)
+    const status = (frame, url, headers = {}) => frame.evaluate((url, headers) =>
+      fetch(url, { headers, cache: 'no-store' }).then(r => r.status, e => 'ERR ' + e.message), url, headers)
+    const tr = tracker ? `&tr=${encodeURIComponent(trackerURL)}` : ''
+    const albumMagnet = `magnet:?xt=urn:btih:${album}&dn=album${tr}`
+
+    // A second Spore tab, idle, as a reader has after a reload or two. It has
+    // its own client without these torrents, and its 404 must not be the
+    // answer the site gets.
+    const idle = await context.newPage()
+    await idle.goto(gateOrigin + '/', { waitUntil: 'load' })
+    await idle.waitForFunction(
+      () => document.getElementById('status').textContent === 'Nothing open', { timeout: 30_000 })
+    // Back in front: Chrome holds a background tab's confirm() until it is.
+    await page.bringToFront()
+
+    await page.evaluate(h => { location.hash = h }, player)
+    let site = await siteFrame(page)
+    const shown = await settle(page, () => document.querySelector('h1')?.textContent, t => t === 'player')
+    check(`${label}apps: with another Spore tab open, the site is shown, not that tab's 404`,
+      shown === 'player', shown)
+    const songURL = new URL(`/webtorrent/${album}/album/01.wav`, site.url()).href
+
+    asked.length = 0
+    await page.click('#scripts-toggle')
+    const on = await settle(page, () => document.getElementById('probe')?.textContent, t => t === 'on')
+    check(`${label}apps: (the player runs with scripts on)`, on === 'on', on)
+    site = await siteFrame(page)
+
+    check(`${label}apps: before asking, the player cannot read the album`,
+      await status(site, songURL) === 403)
+
+    asked.length = 0
+    const granted = await ask(site, albumMagnet)
+    const song = granted?.files?.find(f => f.path === 'album/01.wav')
+    check(`${label}apps: asking opens the album and lists its files`,
+      granted?.ok === true && granted.infoHash === album && song?.url === songURL, JSON.stringify(granted).slice(0, 200))
+    check(`${label}apps: the reader is asked, and told the swarm sees their IP`,
+      asked.length === 1 && /IP\s+address/.test(asked[0]) && asked[0].includes(album), asked[0]?.split('\n')[0])
+
+    check(`${label}apps: the player reads the album's file once granted`,
+      await status(site, songURL) === 200)
+    check(`${label}apps: with byte ranges, so media can seek`,
+      await status(site, songURL, { Range: 'bytes=0-99' }) === 206)
+    const played = await site.evaluate(url => new Promise(resolve => {
+      const audio = new Audio()
+      audio.onloadedmetadata = () => resolve(audio.duration)
+      audio.onerror = () => resolve('error ' + audio.error?.code)
+      audio.src = url
+      setTimeout(() => resolve('timeout'), 15_000)
+    }), song?.url ?? songURL)
+    check(`${label}apps: an <audio> in the player plays it`,
+      typeof played === 'number' && played > 0.9, String(played))
+
+    // A grant is for files, not for putting the album's pages in the player.
+    const framed = await site.evaluate(url => new Promise(resolve => {
+      const frame = document.createElement('iframe')
+      frame.onload = () => {
+        try { resolve(frame.contentDocument.body.textContent) } catch (err) { resolve('unreadable ' + err.name) }
+      }
+      frame.src = url
+      document.body.append(frame)
+      setTimeout(() => resolve('timeout'), 15_000)
+    }), songURL.replace('01.wav', 'page.html'))
+    check(`${label}apps: but cannot frame the album's pages inside itself`,
+      /refused|can only ask/.test(framed) && !framed.includes('a page of the album'), framed.slice(0, 80))
+
+    asked.length = 0
+    const again = await ask(site, albumMagnet)
+    check(`${label}apps: asking again under a grant does not ask the reader again`,
+      again?.ok === true && asked.length === 0, JSON.stringify(again).slice(0, 80))
+
+    // Only the viewer's site is heard. Asked for the album it holds a grant
+    // for, so a request that got through would be answered at once. With
+    // isolation on, the site writes to the gate directly, even as its relay;
+    // on the shared origin, a window other than the site — the gate's own.
+    const stranger = label
+      ? await site.evaluate(m => new Promise(resolve => {
+        const messages = [{ spore: 'app/open', magnet: m }, { spore: 'relay/open', relay: parent.location.href, magnet: m }]
+        for (const message of messages) {
+          const { port1, port2 } = new MessageChannel()
+          port1.onmessage = ({ data }) => resolve(data)
+          top.postMessage(message, '*', [port2])
+        }
+        setTimeout(() => resolve('no answer'), 3000)
+      }), albumMagnet)
+      : await page.evaluate(m => new Promise(resolve => {
+        const { port1, port2 } = new MessageChannel()
+        port1.onmessage = ({ data }) => resolve(data)
+        window.postMessage({ spore: 'app/open', magnet: m }, '*', [port2])
+        setTimeout(() => resolve('no answer'), 3000)
+      }), albumMagnet)
+    check(`${label}apps: a request from anything but the viewer's site is ignored`,
+      stranger === 'no answer', JSON.stringify(stranger))
+
+    // Turning scripts off takes the grant with it.
+    await page.click('#scripts-toggle')
+    await settle(page, () => document.getElementById('probe')?.textContent, t => t === 'off')
+    const reads = await page.evaluate(() => localStorage.getItem('spore.reads-allowed'))
+    check(`${label}apps: turning the player's scripts off forgets what it may read`,
+      !String(reads).includes(album), reads)
+    await page.click('#scripts-toggle')
+    await settle(page, () => document.getElementById('probe')?.textContent, t => t === 'on')
+    site = await siteFrame(page)
+    check(`${label}apps: and the album is refused again`, await status(site, songURL) === 403)
+
+    // Said no to once, a site is not asked again in this tab.
+    asked.length = 0
+    refuseNext = true
+    const other = `magnet:?xt=urn:btih:${'c'.repeat(40)}`
+    const no = await ask(site, other)
+    const noAgain = await ask(site, other)
+    check(`${label}apps: a refusal is answered, and the site is not asked again`,
+      no?.ok === false && noAgain?.ok === false && asked.length === 1,
+      `${JSON.stringify(no)} ${JSON.stringify(noAgain)} asked ${asked.length}`)
+  } finally {
+    await context.close()
+  }
+}
+
+/**
+ * example-music/, the app in the repository, published as it is: it must keep
+ * working as Spore changes, or it teaches the wrong thing.
+ */
+async function checkMusicExample (gateOrigin) {
+  const context = await browser.createBrowserContext()
+  const page = await context.newPage()
+  page.on('dialog', dialog => dialog.accept())
+  try {
+    await page.goto(gateOrigin + '/', { waitUntil: 'load' })
+    await page.waitForFunction(
+      () => document.getElementById('status').textContent === 'Nothing open', { timeout: 30_000 })
+    const { album, app } = await page.evaluate(async () => {
+      const rate = 8000
+      const wav = new DataView(new ArrayBuffer(44 + rate * 4))
+      const text = (at, s) => [...s].forEach((c, i) => wav.setUint8(at + i, c.charCodeAt(0)))
+      text(0, 'RIFF'); wav.setUint32(4, 36 + rate * 4, true); text(8, 'WAVE'); text(12, 'fmt ')
+      wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true)
+      wav.setUint32(24, rate, true); wav.setUint32(28, rate * 2, true); wav.setUint16(32, 2, true)
+      wav.setUint16(34, 16, true); text(36, 'data'); wav.setUint32(40, rate * 4, true)
+      for (let i = 0; i < rate * 2; i++) wav.setInt16(44 + i * 2, Math.sin(i / 7) * 3000, true)
+      const file = (parts, path) => { const f = new File(parts, path.split('/').pop()); f.fullPath = path; return f }
+      const { seedTorrent } = await import('/js/swarm.js')
+      const albumTorrent = await seedTorrent([
+        file([wav.buffer], 'Test Album/01 - First.wav'), file([wav.buffer], 'Test Album/02 - Second.wav')
+      ], { name: 'Test Album' })
+      const files = []
+      for (const name of ['index.html', 'app.js', 'style.css', 'README.md']) {
+        const res = await fetch(`/example-music/${name}`, { cache: 'no-store' })
+        files.push(file([await res.blob()], `example-music/${name}`))
+      }
+      return { album: albumTorrent.infoHash, app: (await seedTorrent(files, { name: 'example-music' })).infoHash }
+    })
+
+    await page.evaluate(h => { location.hash = h }, app)
+    const banner = await settle(page, () => document.getElementById('scripts-off')?.textContent ?? 'gone', t => /Turn scripts on/.test(t))
+    check('example-music: with scripts off it says to turn them on', /Turn scripts on/.test(banner), banner)
+
+    await page.click('#scripts-toggle')
+    const running = await settle(page, () => !document.getElementById('scripts-off') && !document.getElementById('app').hidden, ok => ok)
+    check('example-music: with scripts on the banner goes and the player shows', running === true)
+
+    let site = await siteFrame(page)
+    await site.$eval('#add-magnet', (input, h) => { input.value = h }, album)
+    await site.click('#add-button')
+    await site.waitForFunction(() => document.querySelectorAll('.track').length === 2, { timeout: 30_000 }).catch(() => {})
+    const shown = await site.evaluate(() => ({
+      title: document.getElementById('album-title').textContent,
+      tracks: [...document.querySelectorAll('.track-title')].map(t => t.textContent)
+    }))
+    check('example-music: adding the album lists it, tracks in order, titles cleaned',
+      shown.title === 'Test Album' && shown.tracks.join('|') === 'First|Second', JSON.stringify(shown))
+
+    await site.evaluate(() => document.querySelector('.track').click())
+    const played = await site.waitForFunction(() => {
+      const audio = document.getElementById('audio')
+      return !audio.paused && audio.currentTime > 0.3 && audio.currentTime
+    }, { timeout: 15_000 }).then(h => h.jsonValue(), () => 'not playing')
+    check('example-music: a track plays', typeof played === 'number', String(played))
+
+    // Back later: the library is kept.
+    await page.evaluate(() => { const v = document.getElementById('viewer'); v.src = v.src })
+    const kept = await settle(page, () => document.querySelector('.library-title')?.textContent, t => t === 'Test Album')
+    check('example-music: the library is still there after a reload', kept === 'Test Album', kept)
+  } finally {
+    await context.close()
+  }
+}
+
 async function runIsolated () {
   // The option is for mirrors that run wildcard DNS and TLS; shipping it on
   // would break every plain static mirror. This run turns it on through the
@@ -4692,6 +4966,8 @@ async function runIsolated () {
     await page.waitForFunction(
       () => document.getElementById('status').textContent === 'Nothing open', { timeout: 30_000 })
     check('isolation: a gate configured for it boots', true)
+    if (flag('--only-apps')) return await checkApps(gate, 'isolation: ')
+    await checkApps(gate, 'isolation: ')
 
     const infoHash = await page.evaluate(async (site, paths) => {
       const files = []
@@ -4769,14 +5045,15 @@ async function runIsolated () {
       policy?.includes("script-src 'none'") && policy?.includes("connect-src 'none'"))
 
     const otherHash = 'b'.repeat(40)
-    // Refused by the site's own worker, before the gate is even asked — the
-    // text says which layer answered, so each one is checked on its own.
+    // The site's own worker passes another torrent's file up, since a site may
+    // hold a grant to read one (spec/apps.md); the gate refuses it without.
+    // The text says which layer answered.
     const foreign = await relay.evaluate(async url => {
       const res = await fetch(url)
       return `${res.status} ${await res.text()}`
     }, `/webtorrent/${otherHash}/index.html`)
-    check('isolation: a site\'s origin serves no other torrent',
-      foreign === '403 This address serves one site only.', foreign)
+    check('isolation: a site\'s origin serves no other torrent it was not let read',
+      foreign.startsWith('403 A site can only ask for its own files, and for torrents the reader let it read'), foreign)
 
     // The gate is the one that must refuse, whatever a content origin asks.
     // Posted from the relay's own window — the only one the gate listens to —
