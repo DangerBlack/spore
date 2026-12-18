@@ -1,0 +1,141 @@
+# Apps: sites that read other torrents
+
+**Status: implemented** (issue #9). Covered by `checkApps` in
+`tools/e2e.mjs`, on the shared origin and with isolation on, in Chromium.
+This is the design that came out of discussing the issue. It is much smaller
+than the one the issue proposes, and the reasons are recorded below.
+
+## The problem
+
+A site can read its own torrent and nothing else. `sw.js` refuses a request
+for `/webtorrent/<B>/…` made by a page of torrent `<A>` (`askingTorrent`, 403).
+With content isolation on, the gate refuses it in `relayRequest`. That is right
+for an ordinary site: one site's files are no business of another.
+
+Some sites need exactly that, though. The first one wanted is a **music player**
+that plays an album published as a torrent of its own. The player and the album
+are published separately and updated separately. Many players could play one
+album, and one player could play many albums.
+
+## The design
+
+A site with scripts on asks the gate to open another torrent. The gate asks the
+reader. If the reader agrees, the site may read that torrent's files with plain
+relative URLs, like any other resource:
+
+```js
+const { port1, port2 } = new MessageChannel()
+port1.onmessage = ({ data }) => {
+  // { ok: true, infoHash, name, files: [{ path, length, url }], truncated }
+  // or { ok: false, reason }
+  if (data.ok) audio.src = data.files[0].url
+}
+parent.postMessage({ spore: 'app/open', magnet: 'magnet:?xt=urn:btih:…' }, '*', [port2])
+```
+
+The service worker then streams the file, with byte ranges. So `<audio>` and
+`<video>` start playing and can seek before the whole file has arrived, with
+no extra code in the app.
+
+### What the gate does with a request
+
+1. **Who is asking.** Only the viewer's own frame is listened to.
+   - On the shared origin the asking site is the torrent whose
+     `/webtorrent/<A>/` path the frame's document is at, which the gate reads
+     from the frame itself.
+   - With isolation on, the message goes to the relay first (the site's
+     `parent`). The relay forwards it with the site's port, as it forwards
+     the worker's requests. The gate takes `<A>` from the relay's **origin**,
+     never from anything in the message.
+2. **What is asked for.** A magnet or a 40-character hex infohash. A base32
+   infohash, or anything else the gate cannot name before joining, is refused:
+   the reader is asked about a specific torrent, and the grant is stored
+   against it.
+3. **The question.** If `<A>` already holds a grant for `<B>`, there is no
+   prompt. Otherwise the gate asks with its own dialog, which a page inside the
+   frame cannot draw. The dialog says:
+   - which site asks;
+   - which torrent it wants, with its `dn=` name labelled as the site's own
+     claim;
+   - that joining the swarm shows the reader's IP address to its peers and its
+     trackers, and that what is downloaded is shared like any torrent;
+   - that the site will be able to read every file in it;
+   - how to take it back.
+   Only one question is open at a time. A site the reader has said no to gets
+   no further prompts in this tab: its requests are answered with a refusal.
+4. **Joining.** The gate opens `<B>` with the same `openTorrent` as any site.
+   It joins with nothing selected, takes small torrents whole and large ones as
+   they are read, and uses the reader's own trackers plus the ones in the
+   magnet.
+5. **The answer.** The site gets the infohash, the torrent's name and its file
+   list. Each file has a `url` the site can use as it is. The list is capped
+   at 5000 entries, with `truncated: true` beyond that: enough for an album
+   and a little more. Paging through 100k files is for the explorer, later.
+
+The app calls `app/open` every time it starts, whether or not it already holds
+a grant. A grant decides whether the reader is asked. It does not keep
+anything joined: after a reload, the torrent is joined again on that call.
+
+### Reading
+
+The site reads `<B>`'s files at the URLs it was given:
+
+- **Shared origin:** `sw.js` still works out the asking torrent `<A>` and
+  still refuses a read of `<B>`, unless the page answers yes to a grant
+  question (`spore/grant-query`). The worker asks on every request, like the
+  scripts policy, and fails closed if no answer comes.
+- **Isolation on:** the content origin's worker no longer refuses another
+  infohash on its own. It forwards the request through the relay, and
+  `relayRequest` in the gate decides, with `<A>` taken from the origin. The
+  gate is the authority here: a site with scripts on can replace its own
+  origin's worker, but it cannot change the gate.
+
+Even with a grant, a read of another torrent is refused when it would **show
+that torrent as a document** (destinations `document`, `iframe`, `frame`,
+`object`, `embed`). A grant is about reading another torrent's files, not
+about putting `<B>`'s pages inside `<A>`, where they would run under `<A>`'s
+policy and on `<A>`'s origin. Navigating to `<B>` stays what it is today: a
+Spore link the gate intercepts and opens as a site of its own.
+
+### Grants
+
+- Stored in the gate's `localStorage`, under `spore.reads-allowed`, as
+  `{ "<A>": ["<B>", …] }`, keyed by infohash on both sides. A new version of an
+  app is a new infohash and asks again. Keeping grants across a signed
+  update (`sp_update`) is a possible later step.
+- Revoked when the reader turns scripts off for `<A>`. Only a site with
+  scripts on can ask, so the two go together. There is no separate list to
+  manage yet.
+
+## Why this is safe enough, and where it is not
+
+**With isolation on** the grant is enforced. `<A>` runs on its own origin.
+The gate answers it only about torrents it was granted, and it cannot touch
+the gate's storage or prompts.
+
+**On the shared origin** the grant is a contract with a well-behaved app, not
+a cage. A site with scripts on already runs on the gate's origin. It can reach
+`window.parent`, the gate's WebTorrent client and the grant store itself, so
+it could join any swarm, or write itself a grant, without asking. Apps add no
+power such a site did not already have. That is why they exist in both modes,
+and why the shared-origin scripts warning has to say how much is being handed
+over.
+
+Either way, joining a swarm shows the reader's IP to its peers. The prompt
+says so. Spore does not promise anonymity anywhere.
+
+## Not done, on purpose
+
+The issue proposes more, and this design does not build it:
+
+- **An opaque-origin app frame with a message broker and handles.** That
+  design would keep a script's network access at zero even on the shared
+  origin. It costs a second way of running sites: files fetched through an
+  API and turned into `blob:` URLs, because an opaque frame is never served
+  by the worker. It also costs closing WebRTC by hand, which CSP does not
+  cover. The decision was to make the isolated mode the place where scripts
+  are safe, and to be blunt about the shared one.
+- **`torrent.open.any`, manifests (`spore-app.json`), byte budgets, `save`.**
+  The reader is asked torrent by torrent. Nothing has needed more yet.
+- **The 100k-file explorer** and a paged listing API. Next, once a player
+  works.

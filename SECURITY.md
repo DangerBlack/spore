@@ -107,6 +107,11 @@ This holds in the hardest case — a site with scripts enabled, whose
 that pair. It behaves identically in every browser, because it is our code
 rather than a policy feature we hoped was uniform.
 
+The one exception is a grant the reader gives: a site with scripts on may ask
+to read another torrent, and once the reader agrees, the worker serves it that
+torrent's files. It still never serves them as a page. See "Sites that read
+other torrents" below.
+
 ## Layer 3 — the sandboxed iframe
 
 Sites render in an iframe whose sandbox grants only `allow-same-origin`
@@ -224,13 +229,27 @@ limited to the site that was granted scripts:
   export it — to sign whatever it likes. Signing is not network egress, so no
   CSP directive applies to it.
 
+- It can reach the network after all, through the gate. Its own requests are
+  held to its origin by `connect-src`, but `window.parent` is the gate, whose
+  policy allows a WebSocket to any host (`connect-src … ws: wss:`), because
+  trackers can be anywhere. `new parent.WebSocket('wss://anyone')` opens, and
+  so does joining a swarm through the gate's client. So it can send the
+  reader's IP address, and anything it read here, to whoever it likes.
+  `tools/e2e.mjs` checks that this is so, to keep the warning true.
+
 The question the gate asks before enabling scripts says all of this, because a
 reader deciding whether to trust one site is in fact deciding whether to trust
-it with all of the above. What still holds:
+it with all of the above. On a shared-origin gate, turning scripts on gives the
+site everything Spore has, and the question says that too. What still holds:
 
-- It cannot reach the network outside its torrent (`connect-src`, and every
-  other fetch directive, stay pinned to the infohash).
-- It cannot read another torrent's files over the network for the same reason.
+- Its own loads stay on this origin: `connect-src` and every other fetch
+  directive stop a script from loading anything off it directly. That
+  matters for a site with scripts *off*, which has no `parent` to borrow
+  from. With scripts on, the item above applies.
+- It cannot read another torrent's files through the worker, unless the reader
+  granted it that torrent (see "Sites that read other torrents"). On this
+  origin it could write itself a grant, as it can rewrite anything else Spore
+  stores.
 - It cannot install a service worker of its own: a registration's script fetch
   bypasses the active worker and hits the network, and even if it did not, the
   scope of a script under `/webtorrent/<hash>/` is limited to that path because
@@ -314,6 +333,49 @@ cross-origin frame has not been, because no WebKit was available. Until it is,
 treat isolation on iOS as unproven. The content host must also serve the relay
 and nothing else (`deploy/gate/content-isolation.conf.example`), since a
 worker registered from a torrent path is fetched from that host.
+
+## Sites that read other torrents
+
+A site may ask to read another torrent: a music player playing an album
+published apart from it, say. The design, and what it leaves out, is in
+[spec/apps.md](spec/apps.md). In short:
+
+- Only a site with scripts on can ask. It posts `app/open` with a magnet to
+  its `parent`, which is the gate, or the relay with isolation on. The gate
+  hears only the viewer's own site. It takes the asking torrent from the frame
+  (shared origin) or from the relay's origin (isolation on), never from the
+  message.
+- The gate asks the reader with its own dialog. The dialog names the site and
+  the torrent, says that the swarm and its trackers will see the reader's IP
+  address and that the site can read every file, and says how to take the
+  permission back. After a no, that site is not asked again in that tab.
+- The grant is stored against both infohashes (`spore.reads-allowed`) and is
+  forgotten when the site's scripts are turned off.
+- The worker (shared origin) or the gate's `relayRequest` (isolation on)
+  checks the grant on every request. It refuses another torrent's file when it
+  would be shown as a page (`document`, `iframe`, `frame`, `object`,
+  `embed`), so a grant never puts one torrent's pages on another's origin.
+
+How much the grant holds depends on the mode, and nothing pretends otherwise:
+
+- **With content isolation on** it is enforced. The site runs on its own
+  origin and cannot reach the gate's storage, its dialogs or its client. The
+  gate answers a content origin only about its own torrent and the ones it was
+  granted, and the site's own worker cannot widen that, because the gate is
+  what decides.
+- **On the shared origin** it is an agreement with a well-behaved app, not a
+  cage. A scripted site there can already join any swarm through the gate's
+  client, or write itself a grant (see "The known hole"). Apps add no power it
+  did not already have.
+
+Either way, reading another torrent means joining its swarm, and its peers see
+the reader's IP address. The dialog says so.
+
+`tools/e2e.mjs` checks the following on both halves, each seen failing with
+its check removed:
+- the read is refused before the grant and after scripts go off;
+- the grant is not given for a page;
+- the gate ignores a request that comes from anything but the viewer's site.
 
 ## The gate's own policy
 
