@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mycelium</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Removed by app.js. If it is still here, the app's scripts are not running:
+     Spore starts every site with scripts off. -->
+<div id="scripts-off" class="scripts-off">
+  <strong>Turn scripts on to use Mycelium.</strong>
+  Use the scripts switch in Spore's bar above this page and accept the warning.
+  This box disappears once they run.
+</div>
+
+<div id="app" class="app" hidden>
+  <aside class="sidebar">
+    <h1 class="brand"><span class="brand-mark" aria-hidden="true">✳</span> Mycelium</h1>
+    <p class="tagline">Music from the swarm</p>
+
+    <div class="add">
+      <label for="add-magnet">Add an album</label>
+      <div class="add-row">
+        <input id="add-magnet" type="text" spellcheck="false" autocomplete="off"
+               placeholder="magnet link or infohash">
+        <button id="add-button" type="button">Add</button>
+      </div>
+    </div>
+
+    <h2 class="section">Library</h2>
+    <ul id="library" class="library"></ul>
+    <p id="library-empty" class="hint">Nothing here yet. Publish a folder of
+      music with Spore, then paste its magnet above.</p>
+  </aside>
+
+  <main id="main" class="main">
+    <section id="welcome" class="welcome">
+      <h2>Your music, served by its listeners</h2>
+      <p>Every album here is a torrent. Spore asks you before Mycelium may read
+        one, and while you listen you share it on, like any torrent.
+        The swarm sees your IP address.</p>
+      <ol class="steps">
+        <li><strong>Publish</strong> a folder of music with Spore: tracks, and a
+          <code>cover.jpg</code> if you have one.</li>
+        <li><strong>Copy</strong> the magnet Spore gives you.</li>
+        <li><strong>Paste</strong> it into “Add an album”, and say yes when Spore asks.</li>
+      </ol>
+    </section>
+
+    <section id="album-view" class="album-view" hidden>
+      <header class="album-head">
+        <div id="album-cover" class="cover cover--large"></div>
+        <div class="album-meta">
+          <p class="kind">Album</p>
+          <h2 id="album-title"></h2>
+          <p id="album-detail" class="detail"></p>
+          <div class="album-actions">
+            <button id="play-album" type="button" class="play-big" aria-label="Play album"><svg class="icon i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z"/></svg><svg class="icon i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
+            <button id="remove-album" type="button" class="secondary">Remove from library</button>
+          </div>
+        </div>
+      </header>
+      <div class="tracks-head" aria-hidden="true"><span>#</span><span>Title</span><span>Size</span></div>
+      <ol id="tracks" class="tracks"></ol>
+    </section>
+
+    <p id="status" class="status" role="status"></p>
+  </main>
+
+  <footer class="bar">
+    <div class="now">
+      <div id="now-cover" class="cover cover--small"></div>
+      <div>
+        <p id="now-title" class="now-title">Nothing playing</p>
+        <p id="now-album" class="now-album"></p>
+      </div>
+    </div>
+    <div class="transport">
+      <div class="buttons">
+        <button id="prev" type="button" class="skip" aria-label="Previous"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h2v12H6zM9.5 12 18 18V6z"/></svg></button>
+        <button id="toggle" type="button" class="toggle" aria-label="Play"><svg class="icon i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z"/></svg><svg class="icon i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
+        <button id="next" type="button" class="skip" aria-label="Next"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg></button>
+      </div>
+      <div class="seek">
+        <span id="elapsed">0:00</span>
+        <input id="position" type="range" min="0" max="0" step="0.1" value="0" aria-label="Position">
+        <span id="duration">0:00</span>
+      </div>
+    </div>
+    <div class="volume">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4h4l5 5V5L7 10H3zm13.5 2A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.06a7 7 0 0 1 0 13.48v2.06a9 9 0 0 0 0-17.6z"/></svg>
+      <input id="volume" type="range" min="0" max="1" step="0.01" value="0.8" aria-label="Volume">
+    </div>
+  </footer>
+</div>
+
+<audio id="audio" preload="auto"></audio>
+<script src="app.js"></script>
+</body>
+</html>
