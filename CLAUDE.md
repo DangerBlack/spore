@@ -108,8 +108,9 @@ l'unico chokepoint. Questo è più completo E più sicuro dei tag custom.
 Costruito comunque, su richiesta esplicita, fuori dal perimetro MVP originale
 (non è un invito ad aggiungere altro): il seeder always-on (`deploy/seeder/`,
 `tools/seed.mjs`), gli aggiornamenti firmati via estensione `sp_update`
-(`spore.pub`, `spore.sig`, spec/mutable-sites.md) e l'isolamento per-sito
-(spec/second-origin-isolation.md).
+(`spore.pub`, `spore.sig`, spec/mutable-sites.md), l'isolamento per-sito
+(spec/second-origin-isolation.md) e le app, siti che leggono altri torrent
+con il consenso del lettore (spec/apps.md, issue #9).
 
 ## Come lavorare su questo repo
 

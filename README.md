@@ -202,6 +202,28 @@ gate — asks too, and opens on the gate you are using, not the one the author
 wrote. Images, fonts and other things a page loads by itself still never leave
 the torrent; see [SECURITY.md](SECURITY.md).
 
+### Sites that read other torrents
+
+A site with scripts on can ask to read another torrent. A music player, for
+example, can play an album that was published on its own:
+
+```js
+const { port1, port2 } = new MessageChannel()
+port1.onmessage = ({ data }) => {
+  // { ok, infoHash, name, files: [{ path, length, url }], truncated } or { ok: false, reason }
+  if (data.ok) document.querySelector('audio').src = data.files[0].url
+}
+parent.postMessage({ spore: 'app/open', magnet: 'magnet:?xt=urn:btih:…' }, '*', [port2])
+```
+
+Spore asks the reader first, and says that the torrent's swarm will see their
+IP address. Once the reader agrees, the site reads the files at the URLs it was
+given, with byte ranges, so audio and video can seek. Turning the site's
+scripts off withdraws the permission. With content isolation on, the browser
+enforces this. On a gate that shows every site from its own address, a site
+with scripts on can already do far more, so there it is a courtesy. See
+[spec/apps.md](spec/apps.md) and [SECURITY.md](SECURITY.md).
+
 ## Updating a site
 
 A magnet is the hash of its content, so editing a site gives it a new address.
