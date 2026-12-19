@@ -13,23 +13,37 @@
  * request.
  */
 
-import { TORRENT_PATH } from './config.js'
+import { DEFAULT_TRACKERS, TORRENT_PATH } from './config.js'
 import { contentOrigin, encodePath, isolation } from './isolation.js'
-import { InvalidSiteRef, magnetFor, parseSiteRef } from './magnet.js'
+import { InvalidSiteRef, base32ToHex, magnetFor, parseSiteRef } from './magnet.js'
 import { allowRead, allowTrackers, readAllowed, scriptsAllowed, trackersAllowed } from './policy.js'
-import { SiteNotFound, openTorrent } from './swarm.js'
+import { SiteNotFound, getClient, openTorrent } from './swarm.js'
 
 /** Enough for an album and then some; a paged listing is for later. */
 export const MAX_LISTED_FILES = 5000
 
-/** Sites the reader has said no to in this tab: they are not asked again. */
-const refused = new Set()
-
-/** Trackers said no to in this tab, as `site other url`: not asked again. */
-const declinedTrackers = new Set()
-
 /** At most this many of a magnet's trackers are offered to the reader. */
 const MAX_TRACKERS = 8
+
+/** Longer than this, a tracker address is not offered: the reader must be able to read all of it. */
+const MAX_TRACKER_LENGTH = 200
+
+/**
+ * What the reader said no to in this tab, as `site other` or `site other
+ * tracker`: not asked again until the site's scripts go off (forgetSite). A
+ * no is about one torrent or one tracker, never the whole site: asking must
+ * stay possible.
+ */
+const declined = new Set()
+
+/** Sites with a question on screen: one at a time each, the rest are told so. */
+const asking = new Set()
+
+/** Torrents this module added to the client, by the site that asked: closed when its grants go. */
+const addedFor = new Map()
+
+/** Spore's own trackers, as URL parsing writes them, so a magnet's copy of one is not offered as the magnet's. */
+const OWN_TRACKERS = new Set(DEFAULT_TRACKERS.map(t => { try { return new URL(t).href } catch { return t } }))
 
 /**
  * @param {object} request
@@ -38,8 +52,11 @@ const MAX_TRACKERS = 8
  * @param {unknown} request.magnet   what the site asked for, unchecked
  * @param {MessagePort} request.port where the answer goes
  * @param {string} request.scope     the gate worker's scope, for URLs on the shared origin
+ * @param {(question: object) => Promise<'allow'|'deny'|'stop'>} request.ask
+ *   shows the reader the gate's own question, outside the frame, without
+ *   blocking the gate: the worker must still be answered while it is open.
  */
-export async function answerOpen ({ site, siteName, magnet, port, scope }) {
+export async function answerOpen ({ site, siteName, magnet, port, scope, ask }) {
   const reply = answer => { try { port.postMessage(answer) } catch {} }
   const no = reason => reply({ ok: false, reason })
 
@@ -55,34 +72,49 @@ export async function answerOpen ({ site, siteName, magnet, port, scope }) {
   // The reader is asked about one named torrent, and the grant is stored
   // against it, in hex. A base32 infohash (archive.org's magnets, say) is the
   // same 20 bytes written differently.
-  const other = parsed.infoHash ?? base32InfoHash(parsed.magnetURI)
+  const other = parsed.infoHash ?? base32ToHex(/[?&]xt=urn:btih:([^&]+)/i.exec(parsed.magnetURI)?.[1] ?? '')
   if (!other) return no('That magnet has no infohash Spore can read.')
   if (other === site) return no('A site already reads its own files.')
 
   // The magnet's own trackers are where its seeders announce, so the reader
   // can have them. But each one sees the reader's IP, and its address is
-  // whatever the site wrote, so each is asked about by name, and a tracker
-  // not agreed to is never called.
+  // whatever the site wrote, so each is asked about by its full address, and a
+  // tracker not agreed to is never called.
   const offered = trackersIn(parsed.magnetURI)
+  const granted = readAllowed(site, other)
+  if (!granted && declined.has(`${site} ${other}`)) return no('The reader said no to that torrent.')
+  const fresh = granted
+    ? offered.filter(url => !trackersAllowed(site, other).includes(url) && !declined.has(`${site} ${other} ${url}`))
+    : offered
 
-  if (!readAllowed(site, other)) {
-    if (refused.has(site)) return no('The reader said no.')
-    // confirm() blocks the gate, so the questions a site sends in a burst come
-    // one after another, and once the reader says no the rest are refused.
-    if (!confirm(question(siteName, other, nameIn(parsed.magnetURI), offered))) {
-      refused.add(site)
-      return no('The reader said no.')
+  if (!granted || fresh.length > 0) {
+    if (asking.has(site)) return no('Spore is already asking the reader something for this site. Ask again when it is answered.')
+    asking.add(site)
+    reply({ pending: true })
+    let answer
+    try {
+      answer = await ask(granted
+        ? trackerQuestion(siteName, other, fresh)
+        : question(siteName, other, nameIn(parsed.magnetURI), offered))
+    } finally {
+      asking.delete(site)
     }
-    allowRead(site, other)
-    allowTrackers(site, other, offered)
-  } else {
-    const agreed = trackersAllowed(site, other)
-    const fresh = offered.filter(url => !agreed.includes(url) && !declinedTrackers.has(`${site} ${other} ${url}`))
-    if (fresh.length > 0) {
-      // Already granted; only the new trackers are in question. A no keeps
-      // the grant and opens the torrent without them.
-      if (confirm(trackerQuestion(siteName, other, fresh))) allowTrackers(site, other, fresh)
-      else for (const url of fresh) declinedTrackers.add(`${site} ${other} ${url}`)
+    // The answer may come long after: the site's scripts may be off by now.
+    if (!scriptsAllowed(site)) return no('The site\'s scripts were turned off.')
+    if (answer === 'stop') return no('The reader stopped this site from asking.')
+    if (!granted) {
+      if (answer !== 'allow') {
+        declined.add(`${site} ${other}`)
+        return no('The reader said no to that torrent.')
+      }
+      allowRead(site, other)
+      allowTrackers(site, other, offered)
+    } else if (answer === 'allow') {
+      allowTrackers(site, other, fresh)
+    } else {
+      // Already granted; a no is about the trackers only, and the torrent is
+      // opened without them.
+      for (const url of fresh) declined.add(`${site} ${other} ${url}`)
     }
   }
 
@@ -94,7 +126,7 @@ export async function answerOpen ({ site, siteName, magnet, port, scope }) {
 
   let torrent
   try {
-    torrent = await openTorrent(magnetURI)
+    torrent = await join(site, other, magnetURI, agreed)
   } catch (err) {
     return no(err instanceof SiteNotFound ? 'No peer answered for that torrent.' : `It could not be opened: ${err.message}`)
   }
@@ -112,13 +144,47 @@ export async function answerOpen ({ site, siteName, magnet, port, scope }) {
   })
 }
 
-/** The infohash of a magnet carrying it in base32 (RFC 4648), as hex; or null. */
-function base32InfoHash (magnetURI) {
-  const value = /[?&]xt=urn:btih:([a-z2-7]{32})(?:&|$)/i.exec(magnetURI)?.[1]
-  if (!value) return null
-  let bits = ''
-  for (const c of value.toUpperCase()) bits += 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')
-  return bits.match(/.{4}/g).map(nibble => parseInt(nibble, 2).toString(16)).join('')
+/**
+ * Open `other` for `site`. A torrent this module added earlier that never got
+ * its metadata (nobody answered) is joined again from scratch when trackers
+ * were agreed to since: a torrent already in the client keeps the trackers it
+ * was added with, so the new ones would otherwise never be called.
+ */
+async function join (site, other, magnetURI, agreed) {
+  const before = await getClient().get(other)
+  const ours = [...addedFor.values()].some(set => set.has(other))
+  if (before && ours && !before.ready && agreed.some(url => !(before.announce ?? []).includes(url))) {
+    await new Promise(resolve => before.destroy(resolve))
+  }
+  // Recorded before the wait, not after: a torrent nobody answers is still in
+  // the client, announcing, and is ours to close.
+  if (!(await getClient().get(other))) {
+    if (!addedFor.has(site)) addedFor.set(site, new Set())
+    addedFor.get(site).add(other)
+  }
+  return openTorrent(magnetURI)
+}
+
+/**
+ * The site's scripts went off, and its grants with them: forget what it was
+ * refused, so it may ask afresh, and close the torrents opened only for it, so
+ * the trackers the reader agreed to for it stop hearing from this tab.
+ *
+ * @param {string} site
+ * @param {(infoHash: string) => boolean|Promise<boolean>} inUse  whether the gate itself still uses a torrent
+ */
+export async function forgetSite (site, inUse) {
+  for (const key of [...declined]) if (key.startsWith(`${site} `)) declined.delete(key)
+  const opened = addedFor.get(site)
+  addedFor.delete(site)
+  if (!opened) return
+  const client = getClient()
+  for (const other of opened) {
+    const stillWanted = (await inUse(other)) || [...addedFor.values()].some(set => set.has(other))
+    if (stillWanted) continue
+    const torrent = await client.get(other)
+    if (torrent) await new Promise(resolve => torrent.destroy(resolve))
+  }
 }
 
 /**
@@ -144,7 +210,8 @@ function trackersIn (magnetURI) {
       continue
     }
     if (url.protocol !== 'wss:' && url.protocol !== 'ws:') continue
-    if (url.username || url.password) continue
+    if (url.username || url.password || url.href.length > MAX_TRACKER_LENGTH) continue
+    if (OWN_TRACKERS.has(url.href)) continue
     if (!urls.includes(url.href)) urls.push(url.href)
   }
   return urls.slice(0, MAX_TRACKERS)
@@ -167,29 +234,34 @@ function oneLine (text) {
   return String(text).replace(/\s+/g, ' ').trim().slice(0, 120)
 }
 
+/**
+ * A question for the gate's dialog. Tracker addresses are listed whole: what
+ * the reader agrees to is exactly what will be called.
+ */
 function question (siteName, other, claimed, trackers) {
-  const what = claimed ? `${other}\n(it calls itself “${oneLine(claimed)}”)` : other
-  const through = trackers.length === 0
-    ? "through Spore's own trackers"
-    : `through Spore's own trackers and the ones its magnet names:\n${trackers.map(t => `  • ${oneLine(t)}`).join('\n')}\n`
-  return `Let “${oneLine(siteName)}” open another torrent?
-
-It asks to read:
-${what}
-
-Spore will join that torrent's swarm, ${through}. Its peers and those trackers
-see your IP address, and what you download is shared on, as with any torrent.
-
-The site will be able to read every file in it. To take this back, turn the
-site's scripts off.`
+  return {
+    title: `Let “${oneLine(siteName)}” open another torrent?`,
+    paragraphs: [
+      `It asks to read the torrent ${other}` + (claimed ? `, which calls itself “${oneLine(claimed)}”.` : '.'),
+      trackers.length === 0
+        ? "Spore will join that torrent's swarm through its own trackers."
+        : "Spore will join that torrent's swarm through its own trackers and these, which its magnet names:",
+    ],
+    trackers,
+    after: [
+      'Its peers and those trackers see your IP address, and what you download is shared on, as with any torrent.',
+      "The site will be able to read every file in it. To take this back, turn the site's scripts off."
+    ],
+    allow: 'Let it read'
+  }
 }
 
 function trackerQuestion (siteName, other, trackers) {
-  return `“${oneLine(siteName)}” asks Spore to also use these trackers for
-${other}, which you already let it read:
-
-${trackers.map(t => `  • ${oneLine(t)}`).join('\n')}
-
-Each of them would see your IP address. If you say no, Spore opens the torrent
-with its own trackers only.`
+  return {
+    title: `Let “${oneLine(siteName)}” use more trackers?`,
+    paragraphs: [`It already reads the torrent ${other}, and asks Spore to also announce it to:`],
+    trackers,
+    after: ['Each of them would see your IP address. If you say no, Spore opens the torrent with its own trackers only.'],
+    allow: 'Use them'
+  }
 }

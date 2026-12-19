@@ -766,6 +766,10 @@ body.is-dragging .drop-overlay { display: flex; }
 #link-dialog p { margin: 0 0 12px; }
 /* The whole address, so a look-alike cannot hide in a truncated one. */
 .link-url code { word-break: break-all; }
+
+/* Tracker addresses a site's question names: whole, never cut. */
+.app-trackers { margin: 4px 0 12px; padding-left: 20px; }
+.app-trackers code { word-break: break-all; }
 #link-leave { text-decoration: none; }
 #no-entry-dialog h2 { margin: 0 0 12px; font-size: 16px; }
 #no-entry-dialog p { margin: 0 0 12px; }

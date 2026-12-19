@@ -6,8 +6,9 @@
  *
  *   parent.postMessage({ spore: 'app/open', magnet }, '*', [port])
  *
- * Spore asks the reader, joins the torrent, and answers on the port with its
- * files and a URL for each, which an <audio> element can play and seek.
+ * Spore answers `{ pending: true }` at once when it has to ask the reader, then
+ * joins the torrent and answers on the port with its files and a URL for each,
+ * which an <audio> element can play and seek.
  *
  * Things a Spore site has to live with, and that this file works around:
  *  - No <form> submits: sites run in a sandbox without allow-forms. Buttons
@@ -50,6 +51,8 @@ function sporeOpen (magnet) {
       reject(new Error('Spore did not answer. Is anyone seeding this album?'))
     }, OPEN_TIMEOUT_MS)
     port1.onmessage = ({ data }) => {
+      // Spore says it is asking the reader; the answer comes later.
+      if (data && data.pending) return say('Spore is asking you in its own dialog…')
       clearTimeout(timer)
       port1.close()
       if (data && data.ok) resolve(data)
@@ -277,7 +280,7 @@ async function add () {
   const magnet = $('add-magnet').value.trim()
   if (!magnet) return
   $('add-button').disabled = true
-  say('Asking Spore… it will ask you first.')
+  say('Asking Spore… looking for peers can take up to a minute.')
   try {
     const torrent = await sporeOpen(magnet)
     const albums = albumsIn(torrent)

@@ -12,6 +12,7 @@ import WebTorrent from '../vendor/webtorrent.min.js'
 import {
   DEFAULT_TRACKERS, METADATA_DEADLINE_MS, METADATA_QUIET_MS, METADATA_SILENT_MS, WHOLE_SITE_BYTES
 } from './config.js'
+import { base32ToHex } from './magnet.js'
 
 /**
  * How long to wait for the worker to claim this page before carrying on.
@@ -242,13 +243,19 @@ const joining = new Map()
  * refuse the second with "Cannot add duplicate torrent".
  */
 export function openTorrent (magnetURI, onJoin = () => {}) {
-  const key = /xt=urn:btih:([^&]+)/i.exec(magnetURI)?.[1].toLowerCase() ?? magnetURI
+  // By infohash, in hex whichever way the magnet wrote it: a base32 and a hex
+  // magnet for one torrent are one join.
+  const written = /xt=urn:btih:([^&]+)/i.exec(magnetURI)?.[1] ?? ''
+  const key = base32ToHex(written) ?? (written.toLowerCase() || magnetURI)
   let entry = joining.get(key)
+  // A join whose torrent was destroyed meanwhile (closed to be joined again
+  // with other trackers, say) is not one to share.
+  if (entry?.torrent?.destroyed) entry = null
   if (!entry) {
     let joined
     const handedOver = new Promise(resolve => { joined = resolve })
-    const done = join(magnetURI, joined)
-    entry = { joined: handedOver, done }
+    const done = join(magnetURI, torrent => { entry.torrent = torrent; joined(torrent) })
+    entry = { joined: handedOver, done, torrent: null }
     joining.set(key, entry)
     const forget = () => { if (joining.get(key) === entry) joining.delete(key) }
     done.then(forget, forget)

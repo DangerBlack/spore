@@ -91,6 +91,17 @@ export function webSeedHosts (magnetURI) {
   return [...hosts]
 }
 
+/**
+ * A base32 infohash (RFC 4648, as archive.org writes them) as the hex one it
+ * is the same 20 bytes of; null if it is not one.
+ */
+export function base32ToHex (value) {
+  if (!BASE32_INFOHASH.test(value)) return null
+  let bits = ''
+  for (const c of value.toUpperCase()) bits += 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')
+  return bits.match(/.{4}/g).map(nibble => parseInt(nibble, 2).toString(16)).join('')
+}
+
 /** Build a magnet URI for an infohash, with the default web trackers attached. */
 export function magnetFor (infoHash, name) {
   const params = DEFAULT_TRACKERS.map(tr => `tr=${encodeURIComponent(tr)}`)
