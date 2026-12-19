@@ -136,6 +136,11 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .library-sub { font-size: .8em; color: var(--muted); }
 
 .hint { color: var(--muted); font-size: .85em; margin: 0; }
+.hint code { font-size: .95em; background: var(--raised); padding: .1em .35em; border-radius: 4px; }
+
+.section-row { display: flex; align-items: baseline; justify-content: space-between; gap: .5em; }
+.link { color: var(--muted); font-size: .78em; font-weight: 600; padding: .2em 0; }
+.link:hover { color: var(--accent); }
 
 /* --- covers ----------------------------------------------------------------- */
 
@@ -221,6 +226,43 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 
 .secondary:hover { border-color: var(--text); color: var(--text); }
 
+.primary {
+  padding: .45em 1.3em;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: .85em;
+  font-weight: 700;
+}
+
+.primary:hover { background: var(--accent-strong); }
+
+.file-button { position: relative; cursor: pointer; }
+.file-button input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.file-button:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* --- the library as a file -------------------------------------------------- */
+
+.library-file { max-width: 44em; }
+.library-file h2 { font-size: 2.2em; letter-spacing: -.02em; margin: .1em 0 .4em; }
+.library-file > p:not(.kind) { color: #b4c3bb; }
+.library-file .hint { margin-top: 1.2em; }
+
+.library-file textarea, .copy-field {
+  display: block;
+  width: 100%;
+  padding: .8em 1em;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: .85em/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  resize: vertical;
+}
+
+.library-file textarea { min-height: 14em; margin-top: 1.2em; }
+.copy-field { min-height: 4.5em; margin-top: .5em; word-break: break-all; }
+
 .tracks-head, .track {
   display: grid;
   grid-template-columns: 2.6em minmax(0, 1fr) 6em;
@@ -252,6 +294,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .track:hover { background: rgb(255 255 255 / .07); }
 .track-number { color: var(--muted); font-variant-numeric: tabular-nums; }
 .track-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.track-artist { display: block; color: var(--muted); font-size: .82em; font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
 .track-size { color: var(--muted); font-size: .85em; font-variant-numeric: tabular-nums; }
 .track.playing .track-title { color: var(--accent); }
 
@@ -295,6 +338,19 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 
 .skip { color: #b9c6bf; font-size: 1.25em; padding: .2em; }
 .skip:hover { color: var(--text); }
+.mode { position: relative; font-size: 1.05em; color: var(--muted); }
+.mode[aria-pressed="true"] { color: var(--accent); }
+.mode[aria-pressed="true"]::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -.35em;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background: var(--accent);
+}
 
 .toggle {
   display: grid;

@@ -30,7 +30,10 @@
       </div>
     </div>
 
-    <h2 class="section">Library</h2>
+    <div class="section-row">
+      <h2 class="section">Library</h2>
+      <button id="export-library" type="button" class="link">Export · Import</button>
+    </div>
     <ul id="library" class="library"></ul>
     <p id="library-empty" class="hint">Nothing here yet. Publish a folder of
       music with Spore, then paste its magnet above.</p>
@@ -59,12 +62,30 @@
           <p id="album-detail" class="detail"></p>
           <div class="album-actions">
             <button id="play-album" type="button" class="play-big" aria-label="Play album"><svg class="icon i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z"/></svg><svg class="icon i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
+            <button id="copy-magnet" type="button" class="secondary">Copy magnet</button>
             <button id="remove-album" type="button" class="secondary">Remove from library</button>
           </div>
         </div>
       </header>
       <div class="tracks-head" aria-hidden="true"><span>#</span><span>Title</span><span>Size</span></div>
       <ol id="tracks" class="tracks"></ol>
+    </section>
+
+    <section id="library-file" class="library-file" hidden>
+      <p class="kind">Library</p>
+      <h2>Take your library with you</h2>
+      <p>This is your library as a file: the name and magnet of every album,
+        no music. Copy it, or paste someone else's here and import it.</p>
+      <textarea id="library-json" spellcheck="false" aria-label="Library file"></textarea>
+      <div class="album-actions">
+        <button id="copy-library" type="button" class="primary">Copy</button>
+        <button id="import-pasted" type="button" class="secondary">Import what is pasted</button>
+        <label class="secondary file-button">Import a file…
+          <input id="import-file" type="file" accept=".json,application/json"></label>
+      </div>
+      <p class="hint">To share it through the swarm, save it as
+        <code>library.json</code> and publish it with Spore. Pasting that magnet
+        into “Add an album” imports it.</p>
     </section>
 
     <p id="status" class="status" role="status"></p>
@@ -80,6 +101,7 @@
     </div>
     <div class="transport">
       <div class="buttons">
+        <button id="shuffle" type="button" class="skip mode" aria-label="Shuffle" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3l4 4-4 4V8h-2.6l-2.4 3.2-1.25-1.67L13.4 6.5A1.5 1.5 0 0 1 14.6 6H17V3zM3 6h4.6a1.5 1.5 0 0 1 1.2.6l6.6 8.9H17V13l4 4-4 4v-3h-2.6a1.5 1.5 0 0 1-1.2-.6L6.6 8H3V6zm0 10h3.6l2.4-3.2 1.25 1.67L8.8 17.4a1.5 1.5 0 0 1-1.2.6H3v-2z"/></svg></button>
         <button id="prev" type="button" class="skip" aria-label="Previous"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h2v12H6zM9.5 12 18 18V6z"/></svg></button>
         <button id="toggle" type="button" class="toggle" aria-label="Play"><svg class="icon i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z"/></svg><svg class="icon i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
         <button id="next" type="button" class="skip" aria-label="Next"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg></button>
@@ -98,6 +120,7 @@
 </div>
 
 <audio id="audio" preload="auto"></audio>
+<script src="tags.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

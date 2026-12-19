@@ -18,11 +18,36 @@ See "Sites that read other torrents" in the Spore README and `spec/apps.md`.
 Keep the tab that published the album open: it is the album's only seed until
 someone else listens to it.
 
-## What it does and does not do
+## What it does
 
-- The albums you add are kept in this site's storage, and only magnets are
-  kept. An album's swarm is joined when you open it, not every time Mycelium
-  starts.
+- **Library.** The albums you add are kept in this site's storage, and only
+  magnets are kept, never music. After a reload they are all still listed; an
+  album's swarm is joined again, and its music fetched again, when you click
+  it, not every time Mycelium starts.
+- **Tags.** For mp3s, the ID3 tag (v2.2–2.4) gives the title, artist, album,
+  year, track order and, if the folder has no image, the cover. Only the front
+  of each file is fetched for it, with a Range request (`tags.js`).
+- **Shuffle**, from the button left of "previous". The track you pick plays
+  first, then every other track once. The choice is remembered.
+- **Copy magnet** on an album, to send it to someone. Inside Spore's sandbox
+  the clipboard may be refused; then the magnet is shown, selected, to copy by
+  hand.
+- **Export · Import** shows the library as JSON: copy it, or paste one and
+  import it, or import a `.json` file. To share a library through the swarm,
+  save it as `library.json` and publish it with Spore: pasting that magnet into
+  "Add an album" imports it. An imported album is not opened until you click
+  it, and Spore asks you first, as for any album.
+
+  ```json
+  { "mycelium": 1, "albums": [{ "name": "…", "magnet": "magnet:?xt=urn:btih:…" }] }
+  ```
+
+## What it does not do
+
+- Music is not kept on this device: after a reload it comes from the swarm
+  again, so someone has to be seeding it. Keeping albums offline is for later.
+- No download of the library file: Spore's sandbox refuses downloads, so it is
+  copied as text instead.
 - Spore remembers that Mycelium may read an album until you turn Mycelium's
   scripts off. "Remove from library" only takes it off the list.
 - With content isolation on, the library belongs to this exact version of
