@@ -5271,6 +5271,23 @@ async function checkMusicExample (gateOrigin) {
     }, { timeout: 30_000 }).then(h => h.jsonValue(), () => 'nothing said')
     check('example-music: a website with a .json in it is said to have no music, not taken for a library',
       /has no music/.test(saidOfSite), saidOfSite)
+
+    // The same website, imported as an album and clicked: it stays listed,
+    // so it can be removed, and says why it does not play.
+    const kept2 = await site.evaluate(async h => {
+      const field = document.getElementById('library-json')
+      document.getElementById('export-library').click()
+      field.value = JSON.stringify({ mycelium: 1, albums: [{ name: 'Not an album', magnet: h }] })
+      document.getElementById('import-pasted').click()
+      const item = () => [...document.querySelectorAll('.library-item')].find(b => /Not an album/.test(b.textContent))
+      item().click()
+      for (let i = 0; i < 100 && !/no music/.test(document.getElementById('status').textContent); i++) {
+        await new Promise(r => setTimeout(r, 200))
+      }
+      return { listed: Boolean(item()), said: document.getElementById('status').textContent }
+    }, notMusic)
+    check('example-music: an imported torrent with no music stays listed, to be removed, and says why',
+      kept2.listed && /has no music/.test(kept2.said), JSON.stringify(kept2))
   } finally {
     questions.stop()
     await context.close()
