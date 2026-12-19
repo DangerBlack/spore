@@ -748,10 +748,14 @@ function stopAsking (site) {
 const gateOpened = new Set()
 const gateJoining = new Set()
 
-/** Whether the gate itself uses a torrent: shown, opened, or kept on this device. */
-async function gateUses (infoHash) {
-  return current?.torrent.infoHash === infoHash || gateOpened.has(infoHash) || gateJoining.has(infoHash) ||
-    await isKept(infoHash)
+/**
+ * Whether the gate itself uses a torrent: shown, opened or being opened. A
+ * kept site is one the gate showed, so it is among those opened. Synchronous
+ * on purpose: apps.js closes a torrent right after asking, with no wait
+ * between in which the gate could start using it.
+ */
+function gateUses (infoHash) {
+  return current?.torrent.infoHash === infoHash || gateOpened.has(infoHash) || gateJoining.has(infoHash)
 }
 
 /** How the reader knows a site, for a question about it. */

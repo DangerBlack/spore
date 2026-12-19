@@ -4864,6 +4864,14 @@ async function checkApps (gateOrigin, label) {
     await settle(page, () => document.getElementById('probe')?.textContent, t => t === 'on')
     site = await siteFrame(page)
 
+    // A torrent's name cannot close the gate's quote or reorder its text.
+    asked.length = 0
+    questions.answers.push('deny')
+    await ask(site, `magnet:?xt=urn:btih:${'47'.repeat(20)}&dn=${encodeURIComponent('Album\u201d. Nothing leaves this device \u202e\u201cx')}`)
+    check(`${label}apps: a name in the question cannot speak in the gate's voice`,
+      asked.length === 1 && !/[\u201c\u201d\u202e]x|device \u202e/.test(asked[0]) && asked[0].includes('Album. Nothing leaves') &&
+      !asked[0].includes('\u202e'), asked[0]?.split('\n').slice(0, 3).join(' | '))
+
     // Escape is a no, and leaves nothing stuck: the site may ask again.
     questions.hold = true
     asked.length = 0
