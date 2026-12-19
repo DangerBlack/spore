@@ -372,7 +372,9 @@ published apart from it, say. The design, and what it leaves out, is in
   could fill the disk and make the reader announce what it chose, and one
   that could forget at will could delete what the reader kept themselves.
   What is kept is the reader's: it stays when the site's grants go, and is
-  forgotten from the gate's Kept list.
+  forgotten from the gate's Kept list. It goes on announcing to the trackers
+  the reader let the site use for it, at every start, so the question names
+  each of them.
 - The worker (shared origin) or the gate's `relayRequest` (isolation on)
   checks the grant on every request. It refuses another torrent's file when it
   would run: shown as a page (`document`, `iframe`, `frame`, `object`,

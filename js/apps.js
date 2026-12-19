@@ -191,8 +191,10 @@ function whichTorrent (site, magnet) {
  * @param {(infoHash: string) => Promise<string|null>} request.keeper.keptName  what it was kept as
  * @param {(torrent: object, site: string) => Promise<void>} request.keeper.keep
  * @param {(infoHash: string) => Promise<void>} request.keeper.forget
+ * @param {(infoHash: string) => boolean} request.keeper.busy  being kept right now
+ * @param {(infoHash: string) => boolean} request.inUse  as for answerOpen
  */
-export async function answerKeep ({ action, site, siteName, magnet, port, ask, keeper }) {
+export async function answerKeep ({ action, site, siteName, magnet, port, ask, keeper, inUse }) {
   const reply = answer => { try { port.postMessage(answer) } catch {} }
   const no = reason => reply({ ok: false, reason })
 
@@ -204,6 +206,9 @@ export async function answerKeep ({ action, site, siteName, magnet, port, ask, k
   // torrent the site uses, never a way to reach one it may not.
   if (!readAllowed(site, other)) return no('Ask to read that torrent first: Spore keeps only one the site may read.')
 
+  // One keep of a torrent at a time: a second would write it twice, and a
+  // forget answered now would be undone when the keep finishes.
+  if (keeper.busy(other)) return no('Spore is keeping that torrent right now. Ask again when it is done.')
   const kept = await isKept(other)
   if (action === 'forget' ? !kept : kept) return reply({ ok: true, infoHash: other, kept })
 
@@ -223,7 +228,9 @@ export async function answerKeep ({ action, site, siteName, magnet, port, ask, k
   try {
     answer = await ask({
       site,
-      ...(action === 'keep' ? keepQuestion(siteName, other, torrent, keeper.size(torrent)) : forgetQuestion(siteName, other, keptName))
+      ...(action === 'keep'
+        ? keepQuestion(siteName, other, torrent, keeper.size(torrent), (torrent.announce ?? []).filter(url => !OWN_TRACKERS.has(url)))
+        : forgetQuestion(siteName, other, keptName))
     })
   } finally {
     asking.delete(site)
@@ -243,6 +250,11 @@ export async function answerKeep ({ action, site, siteName, magnet, port, ask, k
     }
   } catch (err) {
     return no(`${action === 'keep' ? 'It could not be kept' : 'It could not be forgotten'}: ${err.message}`)
+  } finally {
+    // A grant taken back while this ran left the torrent to the keeping, which
+    // the gate counts as its own; with that over (failed, or forgotten), it is
+    // closed like any other nobody holds.
+    if (!holders.get(other)?.has(site)) await release(site, other, inUse)
   }
   reply({ ok: true, infoHash: other, kept: action === 'keep' })
 }
@@ -380,7 +392,7 @@ function question (siteName, other, claimed, trackers) {
   }
 }
 
-function keepQuestion (siteName, other, torrent, size) {
+function keepQuestion (siteName, other, torrent, size, trackers) {
   const name = torrent.name ? ` (“${oneLine(torrent.name)}”)` : ''
   return {
     title: `Keep a torrent on this device for “${oneLine(siteName)}”?`,
@@ -388,9 +400,10 @@ function keepQuestion (siteName, other, torrent, size) {
       `It asks Spore to keep the torrent ${other}${name}, which it reads, on this device: ${size}.` +
         (torrent.done ? '' : ' This downloads all of it first.'),
       'Spore normally writes nothing to disk. Its contents will be stored here, where anyone who can use this browser profile can see them.',
-      'You will seed it every time you open Spore, not only while you use this site. That tells trackers and other peers, again and again over time, that this device holds it. You are also hosting whatever is in it.'
+      'You will seed it every time you open Spore, not only while you use this site. That tells trackers and other peers, again and again over time, that this device holds it. You are also hosting whatever is in it.',
+      ...(trackers.length ? ['At every start Spore will announce it to its own trackers and to these, which you let this site use for it:'] : [])
     ],
-    trackers: [],
+    trackers,
     after: [
       "It is yours once kept: it stays if you turn the site's scripts off. Forget it any time from Spore's Kept list, which deletes every byte."
     ],

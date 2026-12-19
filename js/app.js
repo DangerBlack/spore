@@ -679,7 +679,7 @@ const APP_ACTIONS = { 'app/open': 'open', 'app/keep': 'keep', 'app/forget': 'for
 function answerApp (action, { site, magnet, port, scope }) {
   const siteName = nameOf(site)
   if (action === 'keep' || action === 'forget') {
-    return answerKeep({ action, site, siteName, magnet, port, ask: askReader, keeper: appKeeper })
+    return answerKeep({ action, site, siteName, magnet, port, ask: askReader, keeper: appKeeper, inUse: gateUses })
   }
   if (action !== 'open') return refuseOpen(port, 'Spore does not know that request.')
   return answerOpen({ site, siteName, magnet, port, scope, ask: askReader, inUse: gateUses })
@@ -691,6 +691,7 @@ function answerApp (action, { site, magnet, port, scope }) {
  */
 const appKeeper = {
   size: torrent => formatBytes(torrent.length),
+  busy: infoHash => [...keeping].some(torrent => torrent.infoHash === infoHash),
   /** The name a kept torrent was kept under, for the question that would delete it. */
   async keptName (infoHash) {
     try {
@@ -2148,6 +2149,8 @@ async function onScriptsToggle () {
 async function onKeepToggle () {
   if (!current) return
   const { torrent } = current
+  // Being kept for a site already: one keep of a torrent at a time.
+  if (ui.keep.checked && keeping.has(torrent)) return
 
   if (!ui.keep.checked) {
     await forget(torrent.infoHash)

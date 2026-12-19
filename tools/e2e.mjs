@@ -4761,6 +4761,22 @@ async function checkApps (gateOrigin, label) {
     const forgotten = await ask(site, albumMagnet, 'app/forget')
     check(`${label}apps: once agreed to, it is forgotten`,
       forgotten?.ok === true && forgotten.kept === false && !(await kept(album)), JSON.stringify(forgotten))
+    // A torrent opened with a tracker the reader let this site use: keeping
+    // it announces there at every start, so the question names it.
+    const siteTracker = 'wss://tracker.invalid/kept'
+    const trackedAlbum = await page.evaluate(async (own, extra) => {
+      const { seedTorrent } = await import('/js/swarm.js')
+      const f = new File(['a song'], 'song.wav')
+      f.fullPath = 'tracked/song.wav'
+      return (await seedTorrent([f], { name: 'tracked', announceList: [...own.map(t => [t]), [extra]] })).infoHash
+    }, await page.evaluate(() => import('/js/config.js').then(m => m.DEFAULT_TRACKERS)), siteTracker)
+    await ask(site, `magnet:?xt=urn:btih:${trackedAlbum}&tr=${encodeURIComponent(siteTracker)}`)
+    asked.length = 0
+    questions.answers.push('deny')
+    await ask(site, `magnet:?xt=urn:btih:${trackedAlbum}`, 'app/keep')
+    check(`${label}apps: keeping names the trackers the site was let use, which hear of it at every start`,
+      asked.length === 1 && asked[0].includes(siteTracker), asked[0]?.split('\n').slice(-6).join(' | '))
+
     // Kept again, to see that it outlives the site's scripts.
     await ask(site, albumMagnet, 'app/keep')
 
