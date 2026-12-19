@@ -6,6 +6,9 @@
  *
  *   parent.postMessage({ spore: 'app/open', magnet }, '*', [port])
  *
+ * and, to have an album stay on this device and play with nobody seeding it,
+ * `app/keep` (and `app/forget` to undo it): Spore asks the reader each time.
+ *
  * Spore answers `{ pending: true }` at once when it has to ask the reader, then
  * joins the torrent and answers on the port with its files and a URL for each,
  * which an <audio> element can play and seek.
@@ -44,6 +47,11 @@ $('app').hidden = false
  * file `{ path, length, url }`; rejects with the gate's reason.
  */
 function sporeOpen (magnet) {
+  return sporeAsk('app/open', magnet)
+}
+
+/** `app/open`, `app/keep` or `app/forget`: the same conversation with Spore. */
+function sporeAsk (kind, magnet) {
   if (window.parent === window) {
     return Promise.reject(new Error('Mycelium has to be opened through a Spore gate.'))
   }
@@ -66,7 +74,7 @@ function sporeOpen (magnet) {
       if (data && data.ok) resolve(data)
       else reject(new Error((data && data.reason) || 'Spore refused.'))
     }
-    window.parent.postMessage({ spore: 'app/open', magnet }, '*', [port2])
+    window.parent.postMessage({ spore: kind, magnet }, '*', [port2])
   })
 }
 
@@ -182,9 +190,10 @@ function renderLibrary () {
       title.textContent = row.label
       const sub = document.createElement('span')
       sub.className = 'library-sub'
-      sub.textContent = row.album
-        ? [row.album.artist, `${row.album.tracks.length} tracks`].filter(Boolean).join(' · ')
-        : 'Click to connect'
+      sub.textContent = [
+        row.album ? [row.album.artist, `${row.album.tracks.length} tracks`].filter(Boolean).join(' · ') : 'Click to connect',
+        entry.kept ? 'on this device' : ''
+      ].filter(Boolean).join(' · ')
       text.append(title, sub)
       button.append(text)
       button.addEventListener('click', () => row.album ? showAlbum(row.album) : connect(entry))
@@ -341,8 +350,10 @@ async function add () {
     }
     let saved = true
     if (!library.some(e => e.infoHash === torrent.infoHash)) {
-      library.push({ infoHash: torrent.infoHash, magnet: magnetFor(torrent, magnet), name: torrent.name, added: Date.now() })
+      library.push({ infoHash: torrent.infoHash, magnet: magnetFor(torrent, magnet), name: torrent.name, added: Date.now(), kept: Boolean(torrent.kept) })
       saved = saveLibrary()
+    } else {
+      noteKept(torrent.infoHash, torrent.kept)
     }
     opened.set(torrent.infoHash, albums)
     $('add-magnet').value = ''
@@ -381,6 +392,7 @@ async function connect (entry) {
       if (!twin) library.push({ ...entry, infoHash: torrent.infoHash, magnet: magnetFor(torrent, entry.magnet) })
     } else {
       entry.magnet = magnetFor(torrent, entry.magnet) // older entries, kept as typed
+      entry.kept = Boolean(torrent.kept)
     }
     saveLibrary()
     opened.set(torrent.infoHash, albums)
@@ -409,6 +421,41 @@ function removeEntry (infoHash) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Keeping an album on this device                                            */
+/* -------------------------------------------------------------------------- */
+
+/** What Spore last said about whether an album is kept. */
+function noteKept (infoHash, kept) {
+  const entry = library.find(e => e.infoHash === infoHash)
+  if (!entry || entry.kept === Boolean(kept)) return
+  entry.kept = Boolean(kept)
+  saveLibrary()
+  renderLibrary()
+}
+
+/**
+ * Ask Spore to keep an album on this device, so it plays with nobody seeding
+ * it, or to forget it. Spore asks the reader either way; keeping needs the
+ * album open, so it is opened first.
+ */
+async function setKept (entry, keep) {
+  try {
+    if (keep && !opened.has(entry.infoHash)) {
+      await connect(entry)
+      if (!opened.has(entry.infoHash)) return // connect said why
+    }
+    say(keep ? 'Asking Spore to keep it on this device…' : 'Asking Spore to forget it…')
+    const answer = await sporeAsk(keep ? 'app/keep' : 'app/forget', entry.magnet)
+    noteKept(answer.infoHash, answer.kept)
+    say(answer.kept
+      ? 'Kept on this device: it plays with nobody seeding it, and Spore seeds it whenever it runs.'
+      : 'No longer kept on this device.')
+  } catch (err) {
+    say(err.message)
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* The album menu: right click, or the ⋯ beside each album                    */
 /* -------------------------------------------------------------------------- */
 
@@ -416,6 +463,7 @@ let menuEntry = null
 
 function openMenu (entry, x, y) {
   menuEntry = entry
+  $('menu-keep').textContent = entry.kept ? 'Forget from this device' : 'Keep on this device'
   const menu = $('album-menu')
   menu.hidden = false
   // Kept inside the window, whichever corner the click was near.
@@ -815,6 +863,7 @@ $('copy-library').addEventListener('click', () => copyText($('library-json').val
 $('remove-album').addEventListener('click', removeShown)
 $('copy-done').addEventListener('click', () => { $('copy-box').hidden = true })
 $('menu-copy').addEventListener('click', () => { const entry = menuEntry; closeMenu(); if (entry) copyEntryMagnet(entry) })
+$('menu-keep').addEventListener('click', () => { const entry = menuEntry; closeMenu(); if (entry) setKept(entry, !entry.kept) })
 $('menu-remove').addEventListener('click', () => { const entry = menuEntry; closeMenu(); if (entry) removeEntry(entry.infoHash) })
 document.addEventListener('pointerdown', event => {
   if (!$('album-menu').hidden && !$('album-menu').contains(event.target)) closeMenu()

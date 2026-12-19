@@ -31,7 +31,11 @@ someone else listens to it.
   first, then every other track once. The choice is remembered.
 - **Copy magnet** on an album, to send it to someone: from the album's page,
   or from the library with a right click on an album (or its ⋯), where
-  **Remove from library** is too, without opening it. Inside Spore's sandbox
+  **Remove from library** is too, without opening it.
+- **Keep on this device**, from the same menu: Spore asks you, then stores the
+  album here, so it plays after a reload with nobody seeding it, and seeds it
+  whenever Spore runs. Kept albums say "on this device"; **Forget from this
+  device** undoes it, and so does Spore's own Kept list. Inside Spore's sandbox
   the clipboard may be refused; then the magnet is shown, selected, to copy by
   hand.
 - **Export · Import** shows the library as JSON: copy it, or paste one and

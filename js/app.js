@@ -42,7 +42,7 @@ import { watchForUpdates } from './updates.js'
 import {
   author, forgetAuthor, knownSeq, petname, rememberAuthor, rememberVersion, setPetname
 } from './authors.js'
-import { answerOpen, forgetRevoked, forgetSite } from './apps.js'
+import { answerKeep, answerOpen, forgetRevoked, forgetSite } from './apps.js'
 import { Viewer, isSporeLink, linkLeaving, listenLast, probeSandbox, relayReport, sandboxWorks } from './viewer.js'
 
 const el = id => document.getElementById(id)
@@ -334,7 +334,7 @@ async function boot () {
       onOpen: (infoHash, ask, port) => {
         // A late relay, already replaced: told so rather than left waiting.
         if (ask?.relay !== ui.viewer.frame.src) return refuseOpen(port, 'That page is no longer the one shown.')
-        answerOpen({ site: infoHash, siteName: nameOf(infoHash), magnet: ask.magnet, port, scope: registration.scope, ask: askReader, inUse: gateUses })
+        answerApp(ask.action ?? 'open', { site: infoHash, magnet: ask.magnet, port, scope: registration.scope })
       }
     })
     if (!isolation) answerSitesOnThisOrigin(registration.scope)
@@ -649,7 +649,8 @@ function showInViewer (infoHash, path, { scripts }) {
 function answerSitesOnThisOrigin (scope) {
   const base = new URL(`${TORRENT_PATH}/`, scope).pathname
   window.addEventListener('message', event => {
-    if (event.data?.spore !== 'app/open') return
+    const action = APP_ACTIONS[event.data?.spore]
+    if (!action) return
     const frame = ui.viewer.frame.contentWindow
     const [port] = event.ports
     if (!port) return
@@ -664,8 +665,49 @@ function answerSitesOnThisOrigin (scope) {
     // The frame's path is the site's to rewrite (history.replaceState), so it
     // must also be the site the gate put there.
     if (!/^[0-9a-f]{40}$/.test(site) || site !== current?.torrent.infoHash) return refuse()
-    answerOpen({ site, siteName: nameOf(site), magnet: event.data.magnet, port, scope, ask: askReader, inUse: gateUses })
+    answerApp(action, { site, magnet: event.data.magnet, port, scope })
   })
+}
+
+/** What a site may ask for (spec/apps.md): the message, and what it does. */
+const APP_ACTIONS = { 'app/open': 'open', 'app/keep': 'keep', 'app/forget': 'forget' }
+
+/** A site's request, from whichever way it came, with the site already established. */
+function answerApp (action, { site, magnet, port, scope }) {
+  const siteName = nameOf(site)
+  if (action === 'keep' || action === 'forget') {
+    return answerKeep({ action, site, siteName, magnet, port, ask: askReader, keeper: appKeeper })
+  }
+  if (action !== 'open') return refuseOpen(port, 'Spore does not know that request.')
+  return answerOpen({ site, siteName, magnet, port, scope, ask: askReader, inUse: gateUses })
+}
+
+/**
+ * The gate's own keeping, lent to apps.js: the same refusals, the same
+ * progress in the status bar, the same Kept list, as from the address bar.
+ */
+const appKeeper = {
+  async whyNot (torrent) {
+    const refusal = await whyNotKeep(torrent)
+    return refusal && keepRefusalText(torrent, refusal)
+  },
+  async keep (torrent, site) {
+    keeping.add(torrent)
+    try {
+      await keep(torrent, (done, total, phase) => {
+        if (current?.torrent.infoHash !== site) return
+        ui.progress.textContent = `${phase === 'fetching' ? 'fetching to keep' : 'keeping'} ${Math.round((done / total) * 100)}%`
+      })
+    } finally {
+      keeping.delete(torrent)
+      await refreshKeptList()
+    }
+  },
+  async forget (infoHash) {
+    await forget(infoHash)
+    await refreshKeptList()
+    if (current?.torrent.infoHash === infoHash) ui.keep.checked = false
+  }
 }
 
 function refuseOpen (port, reason) {
@@ -2100,12 +2142,7 @@ async function onKeepToggle () {
   if (current?.torrent !== torrent || !ui.keep.checked) return
   if (refusal) {
     ui.keep.checked = false
-    ui.notice.textContent = refusal.kind === 'memory'
-      ? `This site is ${formatBytes(torrent.length)}, too large to keep in this browser: it holds a ` +
-        'site in memory while downloading it, and fetching all of this could run the tab out of ' +
-        'memory. A current Chrome or Firefox can keep it, and so can a seeder.'
-      : `Keeping this site needs about ${formatBytes(refusal.needed)} of storage, and this browser ` +
-        `reports ${formatBytes(refusal.free)} free.`
+    ui.notice.textContent = keepRefusalText(torrent, refusal)
     ui.notice.className = 'notice'
     ui.notice.hidden = false
     return
@@ -2144,6 +2181,16 @@ async function onKeepToggle () {
     keeping.delete(torrent)
     if (onScreen()) ui.keep.disabled = false
   }
+}
+
+/** Why a torrent cannot be kept here, in words: `whyNotKeep`'s answer. */
+function keepRefusalText (torrent, refusal) {
+  return refusal.kind === 'memory'
+    ? `This site is ${formatBytes(torrent.length)}, too large to keep in this browser: it holds a ` +
+      'site in memory while downloading it, and fetching all of this could run the tab out of ' +
+      'memory. A current Chrome or Firefox can keep it, and so can a seeder.'
+    : `Keeping this site needs about ${formatBytes(refusal.needed)} of storage, and this browser ` +
+      `reports ${formatBytes(refusal.free)} free.`
 }
 
 /** Whether this browser will let us store anything at all. */

@@ -4589,16 +4589,17 @@ async function checkApps (gateOrigin, label) {
 
     // What the player runs, in the frame, to ask its parent.
     // The answer, with how many "pending" notes came before it.
-    const ask = (frame, magnet) => frame.evaluate(magnet => new Promise(resolve => {
+    const ask = (frame, magnet, kind = 'app/open') => frame.evaluate((magnet, kind) => new Promise(resolve => {
       const { port1, port2 } = new MessageChannel()
       let pending = 0
       port1.onmessage = ({ data }) => {
         if (data?.pending) { pending++; return }
         resolve(data && typeof data === 'object' ? { ...data, pending } : data)
       }
-      parent.postMessage({ spore: 'app/open', magnet }, '*', [port2])
+      parent.postMessage({ spore: kind, magnet }, '*', [port2])
       setTimeout(() => resolve('no answer'), 15_000)
-    }), magnet)
+    }), magnet, kind)
+    const kept = h => page.evaluate(h => import('/js/keep.js').then(m => m.isKept(h)), h)
     const status = (frame, url, headers = {}) => frame.evaluate((url, headers) =>
       fetch(url, { headers, cache: 'no-store' }).then(r => r.status, e => 'ERR ' + e.message), url, headers)
     const tr = tracker ? `&tr=${encodeURIComponent(trackerURL)}` : ''
@@ -4708,6 +4709,35 @@ async function checkApps (gateOrigin, label) {
     const byBase32 = await ask(site, `magnet:?xt=urn:btih:${base32}&dn=album`)
     check(`${label}apps: a base32 infohash is the same torrent, under the same grant`,
       byBase32?.ok === true && byBase32.infoHash === album && asked.length === 0, JSON.stringify(byBase32).slice(0, 120))
+
+    // Keeping the album on this device: asked every time, only for a torrent
+    // the site may read, and the reader's own once kept.
+    const notGranted = await ask(site, `magnet:?xt=urn:btih:${'3c'.repeat(20)}`, 'app/keep')
+    check(`${label}apps: keeping a torrent the site may not read is refused without a question`,
+      notGranted?.ok === false && /read that torrent first/.test(notGranted.reason) && notGranted.pending === 0,
+      JSON.stringify(notGranted))
+    asked.length = 0
+    questions.answers.push('deny')
+    const keepRefused = await ask(site, albumMagnet, 'app/keep')
+    check(`${label}apps: keeping asks the reader, and a no keeps nothing`,
+      keepRefused?.ok === false && asked.length === 1 && /seed it every time you open Spore/.test(asked[0]) &&
+      !(await kept(album)), JSON.stringify(keepRefused))
+    asked.length = 0
+    const keptNow = await ask(site, albumMagnet, 'app/keep')
+    check(`${label}apps: once agreed to, the album is kept on this device`,
+      keptNow?.ok === true && keptNow.kept === true && keptNow.pending === 1 && await kept(album), JSON.stringify(keptNow))
+    const reopened = await ask(site, albumMagnet)
+    check(`${label}apps: and opening it says so`, reopened?.kept === true, String(reopened?.kept))
+    asked.length = 0
+    questions.answers.push('deny')
+    const forgetRefused = await ask(site, albumMagnet, 'app/forget')
+    check(`${label}apps: forgetting asks the reader too, and a no leaves it kept`,
+      forgetRefused?.ok === false && asked.length === 1 && await kept(album), JSON.stringify(forgetRefused))
+    const forgotten = await ask(site, albumMagnet, 'app/forget')
+    check(`${label}apps: once agreed to, it is forgotten`,
+      forgotten?.ok === true && forgotten.kept === false && !(await kept(album)), JSON.stringify(forgotten))
+    // Kept again, to see that it outlives the site's scripts.
+    await ask(site, albumMagnet, 'app/keep')
 
     // A magnet's own wss:// trackers are the reader's to agree to, by name:
     // asked about, then used; a new one under an old grant asked about again,
@@ -4841,6 +4871,8 @@ async function checkApps (gateOrigin, label) {
     const reads = await page.evaluate(() => localStorage.getItem('spore.reads-allowed'))
     check(`${label}apps: turning the player's scripts off forgets what it may read`,
       !String(reads).includes(album), reads)
+    check(`${label}apps: but what the reader kept for it stays kept`, await kept(album))
+    await page.evaluate(h => import('/js/keep.js').then(m => m.forget(h)), album)
     const closed = await page.waitForFunction(async h => !(await (await import('/js/swarm.js')).getClient().get(h)),
       { timeout: 10_000 }, pendingThere).then(() => true, () => false)
     check(`${label}apps: and closes the torrents opened only for it, so their trackers stop hearing from this tab`, closed)
@@ -5173,6 +5205,23 @@ async function checkMusicExample (gateOrigin) {
     })
     check('example-music: right click on an album offers "Copy magnet", which copies it',
       menu.shown && menu.closed && (/Magnet copied/.test(menu.status) || menu.field.includes(album)), JSON.stringify(menu))
+
+    // Keep on this device, from the same menu: Spore asks, and the album is
+    // marked as kept.
+    const keptByMenu = await site.evaluate(async () => {
+      const item = document.querySelector('.library-item')
+      item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
+      const label = document.getElementById('menu-keep').textContent
+      document.getElementById('menu-keep').click()
+      for (let i = 0; i < 150 && !/Kept on this device|could not|not to keep/.test(document.getElementById('status').textContent); i++) {
+        await new Promise(r => setTimeout(r, 200))
+      }
+      return { label, said: document.getElementById('status').textContent, sub: document.querySelector('.library-sub').textContent }
+    })
+    const keptInGate = await page.evaluate(h => import('/js/keep.js').then(m => m.isKept(h)), album)
+    check('example-music: "Keep on this device" keeps the album, once Spore has asked',
+      keptByMenu.label === 'Keep on this device' && /Kept on this device/.test(keptByMenu.said) &&
+      /on this device/.test(keptByMenu.sub) && keptInGate, JSON.stringify(keptByMenu))
 
     // Shuffle: every track once, the first the one picked.
     await site.click('#shuffle')

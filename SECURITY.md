@@ -365,6 +365,14 @@ published apart from it, say. The design, and what it leaves out, is in
 - Taking a grant back (scripts off, in this tab or another) closes the
   torrents the gate joined only for that site, so the trackers agreed to for
   it stop hearing from the reader. A request still joining is told so.
+- A site may ask to keep a torrent it reads on this device, or to forget one
+  (`app/keep`, `app/forget`). The reader is asked every time, with what
+  keeping costs (stored here, seeded at every start, announced again and
+  again). There is no standing permission: a site that could keep at will
+  could fill the disk and make the reader announce what it chose, and one
+  that could forget at will could delete what the reader kept themselves.
+  What is kept is the reader's: it stays when the site's grants go, and is
+  forgotten from the gate's Kept list.
 - The worker (shared origin) or the gate's `relayRequest` (isolation on)
   checks the grant on every request. It refuses another torrent's file when it
   would run: shown as a page (`document`, `iframe`, `frame`, `object`,
