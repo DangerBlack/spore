@@ -57,21 +57,26 @@ no extra code in the app.
    - which site asks;
    - which torrent it wants, with its `dn=` name labelled as the site's own
      claim;
-   - that joining the swarm, through Spore's own trackers, shows the reader's
-     IP address to its peers and those trackers, and that what is downloaded is
-     shared like any torrent;
+   - which trackers Spore will announce to: its own, and each `wss://` tracker
+     the magnet names, by address;
+   - that the peers and those trackers see the reader's IP address, and that
+     what is downloaded is shared like any torrent;
    - that the site will be able to read every file in it;
    - how to take it back.
    Only one question is open at a time. A site the reader has said no to gets
    no further prompts in this tab: its requests are answered with a refusal.
 4. **Joining.** The gate opens `<B>` with the same `openTorrent` as any site.
    It joins with nothing selected, takes small torrents whole and large ones as
-   they are read. It builds the magnet itself from the infohash, with Spore's
-   own trackers: the `tr=`, `ws=` and other parameters the site sent are
-   dropped. Otherwise a site holding a grant could have the gate connect to any
-   host it named, carrying whatever it wrote into the address, with no question
-   asked. The cost: an album announced only on a tracker Spore does not use
-   is not found. Two requests for the same torrent at once share one join.
+   they are read. It builds the magnet itself: the infohash, Spore's own
+   trackers, and the magnet's `ws://`/`wss://` trackers **the reader agreed
+   to** (at most 8; a browser cannot use HTTP or UDP trackers). Agreed trackers
+   are stored with the grant (`spore.read-trackers`). Under an existing grant,
+   a tracker not agreed to yet is asked about on its own; a no opens the
+   torrent without it and is not asked again in that tab. Nothing else the
+   site put in the magnet (web seeds, peer addresses) is passed on. Without
+   this a granted site could have the gate connect to any host it named,
+   carrying whatever it wrote into the address, with no question asked. Two
+   requests for the same torrent at once share one join.
 5. **The answer.** The site gets the infohash, the torrent's name and its file
    list. Each file has a `url` the site can use as it is. The list is capped
    at 5000 entries, with `truncated: true` beyond that: enough for an album
