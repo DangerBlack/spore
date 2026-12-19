@@ -151,6 +151,32 @@ Spore link the gate intercepts and opens as a site of its own.
   left behind (Diagnostics' reset clears both lists, but storage can be edited)
   is worth nothing on its own.
 
+### Keeping
+
+A site may ask Spore to keep a torrent it reads on this device, so that it
+opens with nobody seeding it, and to forget one kept:
+
+```js
+parent.postMessage({ spore: 'app/keep', magnet }, '*', [port])   // or 'app/forget'
+// → { pending: true }, then { ok: true, infoHash, kept } or { ok: false, reason }
+```
+
+It is the gate's own **Keep offline**, asked for by a site:
+
+- Only for a torrent the site may read (a grant) and that is open; anything
+  else is refused without a question.
+- The reader is asked **every time**, keeping and forgetting alike, in the
+  gate's dialog. There is no standing permission to write to the disk or to
+  delete from it: keeping writes the torrent to this device and seeds it
+  every time Spore starts, and a site that could forget could delete what the
+  reader kept from the address bar.
+- What is kept is the reader's, not the site's. It is in Spore's **Kept**
+  list like any other, it stays when the site's scripts go off and its grants
+  with them, and a torrent kept is never closed for an app.
+- The same limits as keeping from the address bar (memory, space) are an
+  `{ ok: false, reason }` before the question.
+- `app/open` answers `kept` too, so an app can show what is kept.
+
 ## Why this is safe enough, and where it is not
 
 **With isolation on** the grant is enforced. `<A>` runs on its own origin.
@@ -190,7 +216,7 @@ The issue proposes more, and this design does not build it:
   by the worker. It also costs closing WebRTC by hand, which CSP does not
   cover. The decision was to make the isolated mode the place where scripts
   are safe, and to be blunt about the shared one.
-- **`torrent.open.any`, manifests (`spore-app.json`), byte budgets, `save`.**
+- **`torrent.open.any`, manifests (`spore-app.json`), byte budgets.**
   The reader is asked torrent by torrent. Nothing has needed more yet.
 - **The 100k-file explorer** and a paged listing API. Next, once a player
   works.

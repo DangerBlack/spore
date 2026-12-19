@@ -227,6 +227,10 @@ enforces this. On a gate that shows every site from its own address, a site
 with scripts on can already do far more, so there it is a courtesy. See
 [spec/apps.md](spec/apps.md) and [SECURITY.md](SECURITY.md).
 
+A site can also ask Spore to keep a torrent it reads on this device
+(`app/keep`, undone with `app/forget`), so an album plays with nobody seeding
+it. Spore asks the reader each time.
+
 [`example-music/`](example-music/) is a complete one: **Mycelium**, a music
 player that keeps a library of albums, each a torrent of its own, and plays
 them from the swarm. Drop it onto a gate like any site; its README says how

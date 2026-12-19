@@ -207,14 +207,15 @@ function show (src, { scripts, sandbox }) {
   // site from this relay's origin, never from what the site says.
   window.addEventListener('message', event => {
     if (event.source !== frame.contentWindow || event.origin !== location.origin) return
-    if (event.data?.spore !== 'app/open') return
+    const action = { 'app/open': 'open', 'app/keep': 'keep', 'app/forget': 'forget' }[event.data?.spore]
+    if (!action) return
     const [port] = event.ports
     if (!port) return
     if (typeof event.data.magnet !== 'string') {
       try { port.postMessage({ ok: false, reason: 'Ask with a magnet link, as a string.' }) } catch {}
       return
     }
-    parent.postMessage({ spore: RELAY.open, relay: location.href, magnet: event.data.magnet }, isolation.gate, [port])
+    parent.postMessage({ spore: RELAY.open, relay: location.href, action, magnet: event.data.magnet }, isolation.gate, [port])
   })
 
   frame.src = src

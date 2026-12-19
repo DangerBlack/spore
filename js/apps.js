@@ -17,7 +17,7 @@ import { DEFAULT_TRACKERS, TORRENT_PATH } from './config.js'
 import { contentOrigin, encodePath, isolation } from './isolation.js'
 import { InvalidSiteRef, base32ToHex, magnetFor, parseSiteRef } from './magnet.js'
 import { allowRead, allowTrackers, readAllowed, scriptsAllowed, trackersAllowed } from './policy.js'
-import { restoreOne } from './keep.js'
+import { isKept, restoreOne } from './keep.js'
 import { SiteNotFound, getClient, openTorrent } from './swarm.js'
 
 /** Enough for an album and then some; a paged listing is for later. */
@@ -64,18 +64,9 @@ export async function answerOpen ({ site, siteName, magnet, port, scope, ask, in
   // Only a site with scripts on can ask at all; its grants go when they do.
   if (!scriptsAllowed(site)) return no('Only a site with scripts on can ask.')
 
-  let parsed
-  try {
-    parsed = parseSiteRef(typeof magnet === 'string' ? magnet : '')
-  } catch (err) {
-    return no(err instanceof InvalidSiteRef ? err.message : 'That is not a magnet link or an infohash.')
-  }
-  // The reader is asked about one named torrent, and the grant is stored
-  // against it, in hex. A base32 infohash (archive.org's magnets, say) is the
-  // same 20 bytes written differently.
-  const other = parsed.infoHash ?? base32ToHex(/[?&]xt=urn:btih:([^&]+)/i.exec(parsed.magnetURI)?.[1] ?? '')
-  if (!other) return no('That magnet has no infohash Spore can read.')
-  if (other === site) return no('A site already reads its own files.')
+  const named = whichTorrent(site, magnet)
+  if (named.reason) return no(named.reason)
+  const { parsed, other } = named
 
   // The magnet's own trackers are where its seeders announce, so the reader
   // can have them. But each one sees the reader's IP, and its address is
@@ -155,8 +146,102 @@ export async function answerOpen ({ site, siteName, magnet, port, scope, ask, in
     infoHash: other,
     name: torrent.name ?? other,
     files,
-    truncated: torrent.files.length > files.length
+    truncated: torrent.files.length > files.length,
+    kept: await isKept(other)
   })
+}
+
+/**
+ * The torrent a site's magnet names, in hex, or why there is none.
+ * @returns {{ parsed: object, other: string } | { reason: string }}
+ */
+function whichTorrent (site, magnet) {
+  let parsed
+  try {
+    parsed = parseSiteRef(typeof magnet === 'string' ? magnet : '')
+  } catch (err) {
+    return { reason: err instanceof InvalidSiteRef ? err.message : 'That is not a magnet link or an infohash.' }
+  }
+  // The reader is asked about one named torrent, and the grant is stored
+  // against it, in hex. A base32 infohash (archive.org's magnets, say) is the
+  // same 20 bytes written differently.
+  const other = parsed.infoHash ?? base32ToHex(/[?&]xt=urn:btih:([^&]+)/i.exec(parsed.magnetURI)?.[1] ?? '')
+  if (!other) return { reason: 'That magnet has no infohash Spore can read.' }
+  if (other === site) return { reason: 'A site already reads its own files.' }
+  return { parsed, other }
+}
+
+/**
+ * A site asking Spore to keep a torrent it reads on this device, or to forget
+ * one kept (spec/apps.md, "Keeping"). Each asks the reader every time: there is
+ * no standing permission to write to the disk, or to delete from it. What is
+ * kept is the reader's, as if kept from the address bar: it stays when the
+ * site's scripts go off, and it is in Spore's Kept list to forget.
+ *
+ * @param {object} request
+ * @param {'keep'|'forget'} request.action
+ * @param {string} request.site
+ * @param {string} request.siteName
+ * @param {unknown} request.magnet
+ * @param {MessagePort} request.port
+ * @param {(question: object) => Promise<'allow'|'deny'|'stop'>} request.ask
+ * @param {object} request.keeper  the gate's own keeping, so both ways share it
+ * @param {(torrent: object) => Promise<string|null>} request.keeper.whyNot  why it cannot be kept here
+ * @param {(torrent: object, site: string) => Promise<void>} request.keeper.keep
+ * @param {(infoHash: string) => Promise<void>} request.keeper.forget
+ */
+export async function answerKeep ({ action, site, siteName, magnet, port, ask, keeper }) {
+  const reply = answer => { try { port.postMessage(answer) } catch {} }
+  const no = reason => reply({ ok: false, reason })
+
+  if (!scriptsAllowed(site)) return no('Only a site with scripts on can ask.')
+  const named = whichTorrent(site, magnet)
+  if (named.reason) return no(named.reason)
+  const { other } = named
+  // Only what the reader already let the site read: keeping is about a
+  // torrent the site uses, never a way to reach one it may not.
+  if (!readAllowed(site, other)) return no('Ask to read that torrent first: Spore keeps only one the site may read.')
+
+  const kept = await isKept(other)
+  if (action === 'forget' ? !kept : kept) return reply({ ok: true, infoHash: other, kept })
+
+  let torrent = null
+  if (action === 'keep') {
+    torrent = await getClient().get(other)
+    if (!torrent || !torrent.ready) return no('Open that torrent first: Spore keeps one it has open.')
+    const refusal = await keeper.whyNot(torrent)
+    if (refusal) return no(refusal)
+  }
+
+  if (asking.has(site)) return no('Spore is already asking the reader something for this site. Ask again when it is answered.')
+  asking.add(site)
+  reply({ pending: true })
+  let answer
+  try {
+    answer = await ask({
+      site,
+      ...(action === 'keep' ? keepQuestion(siteName, other, torrent) : forgetQuestion(siteName, other))
+    })
+  } finally {
+    asking.delete(site)
+  }
+  if (!scriptsAllowed(site)) return no('The site\'s scripts were turned off.')
+  if (answer === 'stop') return no('The reader stopped this site from asking.')
+  if (answer !== 'allow') return no(action === 'keep' ? 'The reader chose not to keep it.' : 'The reader chose to keep it.')
+
+  try {
+    if (action === 'keep') {
+      // Once agreed to, it goes on even if the site's scripts go off meanwhile:
+      // the reader asked for it, the way they would from the address bar.
+      if (torrent.destroyed) return no('That torrent was closed before it could be kept.')
+      await keeper.keep(torrent, site)
+    } else {
+      await keeper.forget(other)
+    }
+  } catch (err) {
+    return no(`${action === 'keep' ? 'It could not be kept' : 'It could not be forgotten'}: ${err.message}`)
+  }
+  reply({ ok: true, infoHash: other, kept: action === 'keep' })
 }
 
 function hold (site, other) {
@@ -289,6 +374,36 @@ function question (siteName, other, claimed, trackers) {
       "The site will be able to read every file in it. To take this back, turn the site's scripts off."
     ],
     allow: 'Let it read'
+  }
+}
+
+function keepQuestion (siteName, other, torrent) {
+  const name = torrent.name ? ` (“${oneLine(torrent.name)}”)` : ''
+  return {
+    title: `Keep a torrent on this device for “${oneLine(siteName)}”?`,
+    paragraphs: [
+      `It asks Spore to keep the torrent ${other}${name}, which it reads, on this device.` +
+        (torrent.done ? '' : ' This downloads all of it first.'),
+      'Spore normally writes nothing to disk. Its contents will be stored here, where anyone who can use this browser profile can see them.',
+      'You will seed it every time you open Spore, not only while you use this site. That tells trackers and other peers, again and again over time, that this device holds it. You are also hosting whatever is in it.'
+    ],
+    trackers: [],
+    after: [
+      "It is yours once kept: it stays if you turn the site's scripts off. Forget it any time from Spore's Kept list, which deletes every byte."
+    ],
+    allow: 'Keep it'
+  }
+}
+
+function forgetQuestion (siteName, other) {
+  return {
+    title: `Forget a kept torrent for “${oneLine(siteName)}”?`,
+    paragraphs: [
+      `It asks Spore to delete the torrent ${other} from this device. Spore will no longer seed it when it starts.`
+    ],
+    trackers: [],
+    after: ['It may have been kept from Spore itself, not only for this site.'],
+    allow: 'Forget it'
   }
 }
 
