@@ -52,8 +52,9 @@ const OWN_TRACKERS = new Set(DEFAULT_TRACKERS.map(t => { try { return new URL(t)
  * @param {(question: object) => Promise<'allow'|'deny'|'stop'>} request.ask
  *   shows the reader the gate's own question, outside the frame, without
  *   blocking the gate: the worker must still be answered while it is open.
- * @param {(infoHash: string) => boolean|Promise<boolean>} request.inUse
- *   whether the gate itself uses a torrent, which is then never closed here
+ * @param {(infoHash: string) => boolean} request.inUse
+ *   whether the gate itself uses a torrent, which is then never closed here;
+ *   synchronous, so nothing can start using it between the check and the close
  */
 export async function answerOpen ({ site, siteName, magnet, port, scope, ask, inUse }) {
   const reply = answer => { try { port.postMessage(answer) } catch {} }
@@ -163,10 +164,13 @@ async function release (site, other, inUse) {
   sites?.delete(site)
   if (sites?.size) return
   holders.delete(other)
-  if (!addedHere.has(other) || await inUse(other) || holders.has(other)) return
-  addedHere.delete(other)
+  if (!addedHere.has(other)) return
   const torrent = await getClient().get(other)
-  if (torrent && !torrent.destroyed) await new Promise(resolve => torrent.destroy(() => resolve()))
+  // Checked after the last wait, with none between it and the destroy:
+  // something may have started using the torrent meanwhile.
+  if (!torrent || torrent.destroyed || holders.has(other) || inUse(other)) return
+  addedHere.delete(other)
+  torrent.destroy()
 }
 
 /**
@@ -175,7 +179,7 @@ async function release (site, other, inUse) {
  * from this tab.
  *
  * @param {string} site
- * @param {(infoHash: string) => boolean|Promise<boolean>} inUse  whether the gate itself still uses a torrent
+ * @param {(infoHash: string) => boolean} inUse  whether the gate itself still uses a torrent; synchronous
  */
 export async function forgetSite (site, inUse) {
   for (const [other, sites] of [...holders]) {
@@ -243,7 +247,11 @@ function nameIn (magnetURI) {
  * newline in it could otherwise pass for a line of the question.
  */
 function oneLine (text) {
-  return String(text).replace(/\s+/g, ' ').trim().slice(0, 120)
+  // Format characters (bidi overrides among them) and quotation marks out: a
+  // name must not be able to close the gate's quote and speak in its voice.
+  return String(text)
+    .replace(/[\p{Cf}“”„‟«»"]/gu, '')
+    .replace(/\s+/g, ' ').trim().slice(0, 120)
 }
 
 /**
