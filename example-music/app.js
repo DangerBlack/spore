@@ -166,7 +166,7 @@ function renderLibrary () {
 
   for (const entry of library) {
     const albums = opened.get(entry.infoHash)
-    const rows = albums ? albums.map(a => ({ label: a.title, album: a })) : [{ label: entry.name, album: null }]
+    const rows = albums && albums.length ? albums.map(a => ({ label: a.title, album: a })) : [{ label: entry.name, album: null }]
     for (const row of rows) {
       const item = document.createElement('li')
       const button = document.createElement('button')
@@ -332,16 +332,11 @@ async function add () {
     const torrent = await sporeOpen(magnet)
     const albums = albumsIn(torrent)
     if (albums.length === 0) {
-      // A library shared as a torrent: a file named library.json, and only
-      // when it reads as one; any other torrent with no music says so.
-      const shared = torrent.files.find(f => /(^|\/)library\.json$/i.test(f.path) && f.length < 1024 * 1024)
-      const text = shared && await fetch(shared.url).then(res => res.ok ? res.text() : '', () => '')
-      if (text && looksLikeLibrary(text)) {
-        importLibrary(text)
+      if (await importFromTorrent(torrent)) {
         $('add-magnet').value = ''
         return
       }
-      say(`“${torrent.name}” has no music in it that this browser can play.`)
+      say(noMusic(torrent))
       return
     }
     let saved = true
@@ -368,6 +363,16 @@ async function connect (entry) {
     // Removed while Spore was asking: leave it removed.
     if (!library.includes(entry)) return say('')
     const albums = albumsIn(torrent)
+    if (albums.length === 0) {
+      // Not an album after all: a shared library is imported in its place;
+      // anything else stays listed, to be removed, and says why.
+      if (await importFromTorrent(torrent)) {
+        library = library.filter(e => e !== entry)
+        saveLibrary()
+        return renderLibrary()
+      }
+      return say(noMusic(torrent))
+    }
     if (torrent.infoHash !== entry.infoHash) {
       // The magnet named one torrent and Spore opened another (an imported
       // magnet can be written to read both ways): file it under what opened.
@@ -380,8 +385,7 @@ async function connect (entry) {
     saveLibrary()
     opened.set(torrent.infoHash, albums)
     say('')
-    if (albums.length) showAlbum(albums[0])
-    else renderLibrary()
+    showAlbum(albums[0])
   } catch (err) {
     say(err.message)
   }
@@ -604,6 +608,20 @@ function magnetFor (torrent, typed) {
  * Add the albums of a library file to this library. Nothing is opened: each
  * album is asked for, and Spore asks the reader, when it is first clicked.
  */
+const noMusic = torrent => `“${torrent.name}” has no music in it that this browser can play.`
+
+/**
+ * A library shared as a torrent: a file named library.json, and only when it
+ * reads as one. Imported, and true; false for any other torrent.
+ */
+async function importFromTorrent (torrent) {
+  const shared = torrent.files.find(f => /(^|\/)library\.json$/i.test(f.path) && f.length < 1024 * 1024)
+  const text = shared && await fetch(shared.url).then(res => res.ok ? res.text() : '', () => '')
+  if (!text || !looksLikeLibrary(text)) return false
+  importLibrary(text)
+  return true
+}
+
 function looksLikeLibrary (text) {
   try {
     const file = JSON.parse(text)
