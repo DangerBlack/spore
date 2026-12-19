@@ -276,7 +276,15 @@ async function join (magnetURI, joined) {
   const torrent = existing ?? wt.add(magnetURI, { deselect: true })
 
   joined(torrent)
-  await withMetadata(torrent)
+  try {
+    await withMetadata(torrent)
+  } catch (err) {
+    // Nobody answered. A torrent this join added is closed, not left in the
+    // client: it keeps the trackers it was added with, and a later open of the
+    // same infohash, with other trackers, would find it and use only those.
+    if (!existing && !torrent.destroyed) torrent.destroy()
+    throw err
+  }
   if (!existing) takeWholeIfSmall(torrent)
   return torrent
 }

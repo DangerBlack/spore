@@ -250,14 +250,18 @@ async function readGranted (site, infoHash) {
   const windows = await answeringWindows({ includeUncontrolled: false })
   if (windows.length === 0) return false
 
+  // Grants live in the origin's localStorage, the same for every gate tab, so
+  // the first answer is the answer. And it is waited for as long as a page
+  // request is, not POLICY_TIMEOUT_MS: a gate tab showing one of its own
+  // dialogs (confirm(), say) answers only when it is closed, and a site's
+  // audio must stall until then, not fail with a 403.
   return new Promise(resolve => {
-    let pending = windows.length
-    const timer = setTimeout(() => resolve(false), POLICY_TIMEOUT_MS)
+    const timer = setTimeout(() => resolve(false), PAGE_TIMEOUT_MS)
     for (const client of windows) {
       const { port1, port2 } = new MessageChannel()
       port1.onmessage = ({ data }) => {
-        if (data?.read === true) { clearTimeout(timer); resolve(true) }
-        else if (--pending === 0) { clearTimeout(timer); resolve(false) }
+        clearTimeout(timer)
+        resolve(data?.read === true)
       }
       client.postMessage({ type: 'spore/grant-query', site, infoHash }, [port2])
     }

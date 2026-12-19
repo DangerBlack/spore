@@ -4727,11 +4727,11 @@ async function checkApps (gateOrigin, label) {
       `asked ${asked.length}; ${announced}`)
 
     asked.length = 0
-    questions.answers.push('deny')
+    questions.answers.push('deny', 'deny')
     const newTracker = await ask(site, `${albumMagnet}&tr=${encodeURIComponent('wss://other.invalid/')}`)
     const declinedAgain = await ask(site, `${albumMagnet}&tr=${encodeURIComponent('wss://other.invalid/')}`)
-    check(`${label}apps: a new tracker under an old grant is asked about; a no still opens the album`,
-      asked.length === 1 && asked[0].includes('wss://other.invalid/') && newTracker?.ok === true && declinedAgain?.ok === true,
+    check(`${label}apps: a new tracker under an old grant is asked about, again after a no; a no still opens the album`,
+      asked.length === 2 && asked[0].includes('wss://other.invalid/') && newTracker?.ok === true && declinedAgain?.ok === true,
       `asked ${asked.length}: ${JSON.stringify(newTracker).slice(0, 60)}`)
 
     // An address too long to read whole is not offered at all.
@@ -4844,19 +4844,16 @@ async function checkApps (gateOrigin, label) {
     site = await siteFrame(page)
     check(`${label}apps: and the album is refused again`, await status(site, songURL) === 403)
 
-    // A no is about that torrent: not asked again, but the site may ask for
-    // another; and once its scripts go off and on, for that one too.
+    // A no is answered, and not remembered: asking again asks again. The
+    // reader is never locked out of something they want after all.
     asked.length = 0
-    questions.answers.push('deny')
+    questions.answers.push('deny', 'deny')
     const refusedMagnet = `magnet:?xt=urn:btih:${'c'.repeat(40)}`
     const no = await ask(site, refusedMagnet)
     const noAgain = await ask(site, refusedMagnet)
-    check(`${label}apps: a refusal is answered, and that torrent is not asked about again`,
-      no?.ok === false && noAgain?.ok === false && asked.length === 1,
+    check(`${label}apps: a no is answered, and asking again asks the reader again`,
+      no?.ok === false && noAgain?.ok === false && asked.length === 2,
       `${JSON.stringify(no)} ${JSON.stringify(noAgain)} asked ${asked.length}`)
-    questions.answers.push('deny')
-    const another = await ask(site, `magnet:?xt=urn:btih:${'12'.repeat(20)}`)
-    check(`${label}apps: but the site may still ask for another torrent`, another?.ok === false && asked.length === 2, `asked ${asked.length}`)
 
     // "Stop this site asking" turns its scripts off: the way out of a site
     // that keeps asking.
@@ -4867,10 +4864,6 @@ async function checkApps (gateOrigin, label) {
     await page.click('#scripts-toggle')
     await settle(page, () => document.getElementById('probe')?.textContent, t => t === 'on')
     site = await siteFrame(page)
-    asked.length = 0
-    questions.answers.push('deny')
-    await ask(site, refusedMagnet)
-    check(`${label}apps: with scripts off and on again, a refused torrent may be asked about again`, asked.length === 1, `asked ${asked.length}`)
 
     // Escape is a no, and leaves nothing stuck: the site may ask again.
     questions.hold = true
@@ -4887,6 +4880,18 @@ async function checkApps (gateOrigin, label) {
       `${JSON.stringify(escapedAnswer)} / asked ${asked.length}`)
 
     if (!label) {
+      // Any open nobody answers, the address bar's included, leaves nothing
+      // in the client: an app asking for it later, with trackers the reader
+      // agrees to, must not find a torrent stuck on the trackers it began with.
+      const left = await page.evaluate(async () => {
+        const { getClient, openTorrent } = await import('/js/swarm.js')
+        const { magnetFor } = await import('/js/magnet.js')
+        const h = '0f'.repeat(20)
+        await openTorrent(magnetFor(h)).catch(() => {})
+        return Boolean(await getClient().get(h))
+      })
+      check('swarm: a torrent nobody answered is not left in the client', left === false, String(left))
+
       // On the shared origin the frame's address is the site's to rewrite:
       // posing as another site gets it nothing.
       const posed = await site.evaluate((album, magnet) => {
