@@ -5012,7 +5012,49 @@ async function checkFramedGate (gateOrigin) {
  * example-music/, the app in the repository, published as it is: it must keep
  * working as Spore changes, or it teaches the wrong thing.
  */
+/**
+ * Mycelium's tag reader, in Node over a fake fetch that honours Range: a
+ * cover bigger than what is read for text, written before the text frames,
+ * must not hide them.
+ */
+async function checkTagsReader () {
+  const { runInNewContext } = await import('node:vm')
+  const { readFile } = await import('node:fs/promises')
+  const source = await readFile(new URL('../example-music/tags.js', import.meta.url), 'utf8')
+
+  const frame = (id, body) => {
+    const out = new Uint8Array(10 + body.length)
+    out.set([...id].map(c => c.charCodeAt(0)))
+    new DataView(out.buffer).setUint32(4, body.length)
+    out.set(body, 10)
+    return out
+  }
+  const text = t => Uint8Array.from([3, ...new TextEncoder().encode(t)])
+  const cover = new Uint8Array(200 * 1024).fill(7)
+  const frames = [
+    frame('APIC', Uint8Array.from([0, ...new TextEncoder().encode('image/jpeg'), 0, 3, 0, ...cover])),
+    frame('TIT2', text('After the Cover')),
+    frame('TPE1', text('Big Picture'))
+  ]
+  const size = frames.reduce((n, f) => n + f.length, 0)
+  const file = new Uint8Array(10 + size + 100)
+  file.set([0x49, 0x44, 0x33, 3, 0, 0, (size >> 21) & 127, (size >> 14) & 127, (size >> 7) & 127, size & 127])
+  frames.reduce((at, f) => { file.set(f, at); return at + f.length }, 10)
+
+  let requests = 0
+  const fetch = async (url, { headers }) => {
+    requests++
+    const [, from, to] = /bytes=(\d+)-(\d+)/.exec(headers.Range).map(Number)
+    return new Response(file.slice(from, to + 1), { status: 206 })
+  }
+  const Tags = runInNewContext(`${source}; Tags`, { fetch, TextDecoder, TextEncoder, Blob, Uint8Array, Response, String, Math, parseInt })
+  const tag = await Tags.read('file.mp3').catch(err => ({ error: err.message }))
+  check('example-music: tags after a cover bigger than what is read are still read',
+    tag?.title === 'After the Cover' && tag?.artist === 'Big Picture', JSON.stringify({ ...tag, requests }))
+}
+
 async function checkMusicExample (gateOrigin) {
+  await checkTagsReader()
   const context = await browser.createBrowserContext()
   const page = await context.newPage()
   page.on('dialog', dialog => dialog.accept())
@@ -5101,14 +5143,15 @@ async function checkMusicExample (gateOrigin) {
     const copied = await site.evaluate(async () => {
       document.getElementById('copy-magnet').click()
       await new Promise(r => setTimeout(r, 300))
-      return { status: document.getElementById('status').textContent, field: document.querySelector('.copy-field')?.value ?? '' }
+      const box = document.getElementById('copy-box')
+      return { status: document.getElementById('status').textContent, field: box.hidden ? '' : document.getElementById('copy-field').value }
     })
     check('example-music: "Copy magnet" copies it, or shows it selected to copy',
-      /Magnet copied/.test(copied.status) || copied.field === album, JSON.stringify(copied))
+      /Magnet copied/.test(copied.status) || copied.field.includes(album), JSON.stringify(copied))
 
     // Right click on an album in the library: a menu that copies its magnet.
     const menu = await site.evaluate(async () => {
-      document.querySelector('.copy-field')?.remove()
+      document.getElementById('copy-box').hidden = true
       document.getElementById('status').textContent = ''
       const item = document.querySelector('.library-item')
       const box = item.getBoundingClientRect()
@@ -5120,11 +5163,11 @@ async function checkMusicExample (gateOrigin) {
         shown,
         closed: document.getElementById('album-menu').hidden,
         status: document.getElementById('status').textContent,
-        field: document.querySelector('.copy-field')?.value ?? ''
+        field: document.getElementById('copy-box').hidden ? '' : document.getElementById('copy-field').value
       }
     })
     check('example-music: right click on an album offers "Copy magnet", which copies it',
-      menu.shown && menu.closed && (/Magnet copied/.test(menu.status) || menu.field === album), JSON.stringify(menu))
+      menu.shown && menu.closed && (/Magnet copied/.test(menu.status) || menu.field.includes(album)), JSON.stringify(menu))
 
     // Shuffle: every track once, the first the one picked.
     await site.click('#shuffle')
@@ -5160,7 +5203,8 @@ async function checkMusicExample (gateOrigin) {
     await site.click('#export-library')
     const exported = await site.$eval('#library-json', t => JSON.parse(t.value))
     check('example-music: export lists every album with its magnet',
-      exported.mycelium === 1 && exported.albums.length === 1 && exported.albums[0].magnet === album, JSON.stringify(exported))
+      exported.mycelium === 1 && exported.albums.length === 1 &&
+      exported.albums[0].magnet.startsWith(`magnet:?xt=urn:btih:${album}&dn=`), JSON.stringify(exported))
 
     const base32 = 'MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U' // any 32 base32 characters are an infohash
     const imported = await site.evaluate(async (b32) => {
@@ -5170,10 +5214,15 @@ async function checkMusicExample (gateOrigin) {
       const refused = document.getElementById('status').textContent
       field.value = JSON.stringify({ mycelium: 1, albums: [
         { name: 'Pasted <b>in</b>', magnet: `magnet:?xt=urn:btih:${b32}&dn=x` },
-        { name: 'No magnet', magnet: 'https://example.com/' }
+        { name: 'No magnet', magnet: 'https://example.com/' },
+        { name: 'A gate link', magnet: `https://another.gate/#${'ab'.repeat(20)}` }
       ] })
       document.getElementById('import-pasted').click()
+      // Space in the library's text is a space, not play or pause.
+      const space = new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, cancelable: true })
+      const typed = field.dispatchEvent(space)
       return {
+        typed,
         refused,
         said: document.getElementById('status').textContent,
         titles: [...document.querySelectorAll('.library-title')].map(t => t.textContent),
@@ -5182,9 +5231,11 @@ async function checkMusicExample (gateOrigin) {
       }
     }, base32)
     check('example-music: importing refuses what is not a library, adds what is, as text',
-      /not JSON/.test(imported.refused) && /Imported 1 album; 1 had no usable magnet/.test(imported.said) &&
-      imported.titles.includes('Pasted <b>in</b>') && imported.bold === 0 && imported.exported.length === 2,
+      /not JSON/.test(imported.refused) && /Imported 2 albums; 1 had no usable magnet/.test(imported.said) &&
+      imported.titles.includes('Pasted <b>in</b>') && imported.titles.includes('A gate link') &&
+      imported.bold === 0 && imported.exported.length === 3,
       JSON.stringify(imported))
+    check('example-music: a space typed in the library text is not taken for play or pause', imported.typed === true)
 
     const sharedHash = await page.evaluate(() => window.__sharedLibrary)
     await site.$eval('#add-magnet', (input, h) => { input.value = h }, sharedHash)
