@@ -29,7 +29,9 @@ someone else listens to it.
   of each file is fetched for it, with a Range request (`tags.js`).
 - **Shuffle**, from the button left of "previous". The track you pick plays
   first, then every other track once. The choice is remembered.
-- **Copy magnet** on an album, to send it to someone. Inside Spore's sandbox
+- **Copy magnet** on an album, to send it to someone: from the album's page,
+  or from the library with a right click on an album (or its ⋯), where
+  **Remove from library** is too, without opening it. Inside Spore's sandbox
   the clipboard may be refused; then the magnet is shown, selected, to copy by
   hand.
 - **Export · Import** shows the library as JSON: copy it, or paste one and
