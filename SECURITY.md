@@ -345,10 +345,15 @@ published apart from it, say. The design, and what it leaves out, is in
   hears only the viewer's own site. It takes the asking torrent from the frame
   (shared origin) or from the relay's origin (isolation on), never from the
   message.
-- The gate asks the reader with its own dialog. The dialog names the site and
-  the torrent, says that the swarm and its trackers will see the reader's IP
-  address and that the site can read every file, and says how to take the
-  permission back. After a no, that site is not asked again in that tab.
+- The gate asks the reader with its own dialog, a `<dialog>` in the gate's
+  page and not `confirm()`, which would stop the gate answering its worker.
+  The dialog names the site and the torrent, lists the magnet's trackers by
+  their whole address, says that the swarm and those trackers will see the
+  reader's IP address and that the site can read every file, and says how to
+  take the permission back. Names lose format characters and quotation marks,
+  so they cannot speak in the gate's voice. A no is not remembered; one
+  question per site at a time, and **Stop this site asking** turns the site's
+  scripts off.
 - The grant is stored against both infohashes (`spore.reads-allowed`). It is
   forgotten when the site's scripts are turned off, and it counts only while
   they are on.
@@ -357,6 +362,9 @@ published apart from it, say. The design, and what it leaves out, is in
   reader agreed to, each named in the dialog. A tracker not agreed to is never
   called: under an existing grant, a new one is asked about again. Web seeds
   and anything else in the site's magnet are dropped.
+- Taking a grant back (scripts off, in this tab or another) closes the
+  torrents the gate joined only for that site, so the trackers agreed to for
+  it stop hearing from the reader. A request still joining is told so.
 - The worker (shared origin) or the gate's `relayRequest` (isolation on)
   checks the grant on every request. It refuses another torrent's file when it
   would run: shown as a page (`document`, `iframe`, `frame`, `object`,
