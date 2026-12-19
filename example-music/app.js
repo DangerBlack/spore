@@ -447,11 +447,20 @@ async function setKept (entry, keep) {
       if (!opened.has(entry.infoHash)) return // connect said why
     }
     say(keep ? 'Asking Spore to keep it on this device…' : 'Asking Spore to forget it…')
+    const wasKept = Boolean(entry.kept)
     const answer = await sporeAsk(keep ? 'app/keep' : 'app/forget', entry.magnet)
-    if (!keep) {
-      // Spore closes a forgotten album, which was playing from this device:
-      // the next play opens it again, from the swarm.
-      if (queue && queue.album.infoHash === answer.infoHash) audio.pause()
+    if (!keep && wasKept) {
+      // Spore may close a forgotten album, which played from this device: its
+      // tracks' addresses go with it. Clicking it in the library opens it
+      // again, from the swarm.
+      if (queue && queue.album.infoHash === answer.infoHash) {
+        audio.pause()
+        audio.removeAttribute('src')
+        queue = null
+        $('now-title').textContent = 'Nothing playing'
+        $('now-album').textContent = ''
+        setCover($('now-cover'), null)
+      }
       opened.delete(answer.infoHash)
       if (shownAlbum && shownAlbum.infoHash === answer.infoHash) {
         shownAlbum = null

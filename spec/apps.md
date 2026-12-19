@@ -173,6 +173,13 @@ It is the gate's own **Keep offline**, asked for by a site:
 - What is kept is the reader's, not the site's. It is in Spore's **Kept**
   list like any other, it stays when the site's scripts go off and its grants
   with them, and a torrent kept is never closed for an app.
+- The question says how much is stored, and names every tracker the torrent
+  was opened with beyond Spore's own: the ones the reader let the site use
+  for it. A kept torrent announces to them at every start, long after the
+  site's grants are gone, so they are agreed to again, here, by name.
+- One keep of a torrent at a time; a forget asked during a keep is refused
+  until it ends. Forgetting closes a torrent restored from this device,
+  whose pieces it deletes.
 - The same limits as keeping from the address bar (memory, space) are an
   `{ ok: false, reason }` before the question.
 - `app/open` answers `kept` too, so an app can show what is kept.
