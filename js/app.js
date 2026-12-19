@@ -706,6 +706,7 @@ const appKeeper = {
   },
   async keep (torrent, site) {
     keeping.add(torrent)
+    if (current?.torrent === torrent) ui.keep.disabled = true
     keepingFor.set(site, (keepingFor.get(site) ?? 0) + 1)
     try {
       await keep(torrent, (done, total, phase) => {
@@ -714,6 +715,10 @@ const appKeeper = {
       })
     } finally {
       keeping.delete(torrent)
+      if (current?.torrent === torrent) {
+        ui.keep.checked = await isKept(torrent.infoHash)
+        ui.keep.disabled = false
+      }
       const left = keepingFor.get(site) - 1
       if (left > 0) keepingFor.set(site, left)
       else keepingFor.delete(site)
@@ -725,9 +730,15 @@ const appKeeper = {
     // deletes: closed first, unless it is the site on screen, so nothing goes
     // on reading pieces that are gone. Whoever wants it opens it again. One
     // held in memory (kept in this visit, or published here) is left alone.
-    const open = await getClient().get(infoHash)
-    if (open && readsFromDisk(open) && current?.torrent !== open) await new Promise(resolve => open.destroy(() => resolve()))
+    const closeFromDisk = async () => {
+      const open = await getClient().get(infoHash)
+      if (open && readsFromDisk(open) && current?.torrent !== open) await new Promise(resolve => open.destroy(() => resolve()))
+    }
+    await closeFromDisk()
     await forget(infoHash)
+    // A restore that was under way (just after a start) finishes before
+    // `forget` deletes anything, and may have added it again meanwhile.
+    await closeFromDisk()
     await refreshKeptList()
     if (current?.torrent.infoHash === infoHash) ui.keep.checked = false
   }
@@ -997,7 +1008,8 @@ async function render (torrent, entry, page = null) {
   ui.scripts.disabled = false
   ui.scriptsLabel.hidden = false
   ui.keep.checked = await isKept(torrent.infoHash)
-  ui.keep.disabled = false
+  // Being kept for a site already: the box waits for that keep to end.
+  ui.keep.disabled = keeping.has(torrent)
   ui.keepLabel.hidden = false
   ui.saveTorrent.hidden = false
   ui.shareOpen.hidden = false
@@ -2149,8 +2161,13 @@ async function onScriptsToggle () {
 async function onKeepToggle () {
   if (!current) return
   const { torrent } = current
-  // Being kept for a site already: one keep of a torrent at a time.
-  if (ui.keep.checked && keeping.has(torrent)) return
+  // Being kept for a site already: one keep of a torrent at a time, and no
+  // forgetting what is still being written.
+  if (keeping.has(torrent)) {
+    ui.keep.checked = !ui.keep.checked
+    ui.keep.disabled = true
+    return
+  }
 
   if (!ui.keep.checked) {
     await forget(torrent.infoHash)

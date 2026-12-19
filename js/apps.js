@@ -229,7 +229,7 @@ export async function answerKeep ({ action, site, siteName, magnet, port, ask, k
     answer = await ask({
       site,
       ...(action === 'keep'
-        ? keepQuestion(siteName, other, torrent, keeper.size(torrent), (torrent.announce ?? []).filter(url => !OWN_TRACKERS.has(url)))
+        ? keepQuestion(siteName, other, torrent, keeper.size(torrent), notOwn(torrent.announce ?? []))
         : forgetQuestion(siteName, other, keptName))
     })
   } finally {
@@ -347,6 +347,13 @@ function trackersIn (magnetURI) {
     if (!urls.includes(url.href)) urls.push(url.href)
   }
   return urls.slice(0, MAX_TRACKERS)
+}
+
+/** Trackers that are not Spore's own, compared as URL parsing writes them (a trailing slash, say). */
+function notOwn (urls) {
+  return urls.filter(url => {
+    try { return !OWN_TRACKERS.has(new URL(url).href) } catch { return true }
+  })
 }
 
 /** The `dn=` a magnet carries, if any: the torrent's own claim about itself. */

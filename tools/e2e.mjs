@@ -4744,7 +4744,7 @@ async function checkApps (gateOrigin, label) {
     const keepRefused = await ask(site, albumMagnet, 'app/keep')
     check(`${label}apps: keeping asks the reader, saying how much, and a no keeps nothing`,
       keepRefused?.ok === false && asked.length === 1 && /seed it every time you open Spore/.test(asked[0]) &&
-      /on this device: [\d.]+ [kKMG]?B\./.test(asked[0]) &&
+      /on this device: [\d.]+ [kKMG]?B\./.test(asked[0]) && !/which you let this site use/.test(asked[0]) &&
       !(await kept(album)), JSON.stringify(keepRefused))
     asked.length = 0
     const keptNow = await ask(site, albumMagnet, 'app/keep')

@@ -201,9 +201,24 @@ export function readsFromDisk (torrent) {
 }
 
 /** Delete a kept site and every byte of it. */
-export function forget (infoHash) {
-  return deleteSite(infoHash)
+export async function forget (infoHash) {
+  // Never under a restore: one under way finishes first, and none starts
+  // until the bytes are gone, or it would add a torrent reading from storage
+  // being deleted.
+  const job = (async () => {
+    await restoring.get(infoHash)
+    await deleteSite(infoHash)
+  })()
+  forgetting.set(infoHash, job)
+  try {
+    await job
+  } finally {
+    if (forgetting.get(infoHash) === job) forgetting.delete(infoHash)
+  }
 }
+
+/** Forgets under way, by infohash: a restore waits for one, then finds nothing. */
+const forgetting = new Map()
 
 /**
  * Re-add every kept site to the swarm client, reading from IndexedDB.
@@ -247,6 +262,7 @@ const restoring = new Map()
  */
 export function restoreOne (client, infoHash, onAdd) {
   if (!infoHash) return Promise.resolve(false)
+  if (forgetting.has(infoHash)) return forgetting.get(infoHash).then(() => false, () => false)
   if (restoring.has(infoHash)) return restoring.get(infoHash)
 
   const job = (async () => {
