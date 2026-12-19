@@ -159,6 +159,7 @@ function trackTitle (name) {
 let shownAlbum = null
 
 function renderLibrary () {
+  refreshExport()
   const list = $('library')
   list.replaceChildren()
   $('library-empty').hidden = library.length > 0
@@ -236,6 +237,8 @@ function showView (id) {
 function showAlbum (album) {
   shownAlbum = album
   showView('album-view')
+  // Only the album looked at: each tag read fetches a piece from the swarm.
+  if (!album.tagged) readTags([album])
   $('album-title').textContent = album.title
   const bytes = album.tracks.reduce((sum, t) => sum + t.length, 0)
   $('album-detail').textContent = [album.artist, album.year, `${album.tracks.length} tracks`, size(bytes)]
@@ -329,10 +332,12 @@ async function add () {
     const torrent = await sporeOpen(magnet)
     const albums = albumsIn(torrent)
     if (albums.length === 0) {
-      const shared = torrent.files.find(f => /\.json$/i.test(f.path) && f.length < 1024 * 1024)
-      if (shared) {
-        const res = await fetch(shared.url)
-        importLibrary(await res.text())
+      // A library shared as a torrent: a file named library.json, and only
+      // when it reads as one; any other torrent with no music says so.
+      const shared = torrent.files.find(f => /(^|\/)library\.json$/i.test(f.path) && f.length < 1024 * 1024)
+      const text = shared && await fetch(shared.url).then(res => res.ok ? res.text() : '', () => '')
+      if (text && looksLikeLibrary(text)) {
+        importLibrary(text)
         $('add-magnet').value = ''
         return
       }
@@ -348,7 +353,6 @@ async function add () {
     $('add-magnet').value = ''
     say((albums.length === 1 ? `Added “${albums[0].title}”.` : `Added ${albums.length} albums.`) + (saved ? '' : ` ${NOT_SAVED}`))
     showAlbum(albums[0])
-    readTags(albums)
   } catch (err) {
     say(err.message)
   } finally {
@@ -361,6 +365,8 @@ async function connect (entry) {
   say(`Connecting to “${entry.name}”…`)
   try {
     const torrent = await sporeOpen(entry.magnet)
+    // Removed while Spore was asking: leave it removed.
+    if (!library.includes(entry)) return say('')
     const albums = albumsIn(torrent)
     if (torrent.infoHash !== entry.infoHash) {
       // The magnet named one torrent and Spore opened another (an imported
@@ -368,13 +374,14 @@ async function connect (entry) {
       const twin = library.find(e => e.infoHash === torrent.infoHash)
       library = library.filter(e => e !== entry)
       if (!twin) library.push({ ...entry, infoHash: torrent.infoHash, magnet: magnetFor(torrent, entry.magnet) })
-      saveLibrary()
+    } else {
+      entry.magnet = magnetFor(torrent, entry.magnet) // older entries, kept as typed
     }
+    saveLibrary()
     opened.set(torrent.infoHash, albums)
     say('')
     if (albums.length) showAlbum(albums[0])
     else renderLibrary()
-    readTags(albums)
   } catch (err) {
     say(err.message)
   }
@@ -447,7 +454,7 @@ async function readTags (albums) {
     applyTags(album, tags)
     // A torrent of one album is listed by what its tags call it from now on.
     const entry = library.find(e => e.infoHash === album.infoHash)
-    if (entry && albums.length === 1 && tags.some(Boolean)) {
+    if (entry && (opened.get(album.infoHash) || []).length === 1 && tags.some(Boolean)) {
       entry.name = [album.artist, album.title].filter(Boolean).join(' — ')
       saveLibrary()
     }
@@ -484,8 +491,12 @@ function applyTags (album, tags) {
   // Tag order wins over file names, but only when every track has a number.
   if (album.tracks.every(t => t.tagNumber)) {
     const playing = queue && queue.album === album ? current() : null
+    const before = album.tracks.slice()
     album.tracks.sort((a, b) => a.disc - b.disc || a.tagNumber - b.tagNumber)
-    if (playing) {
+    if (playing && shuffle) {
+      // The same order, under the new indexes: what played stays played.
+      queue.order = queue.order.map(i => album.tracks.indexOf(before[i]))
+    } else if (playing) {
       const index = album.tracks.indexOf(playing)
       queue.order = orderFor(album, index)
       queue.at = queue.order.indexOf(index)
@@ -540,10 +551,19 @@ function libraryFile () {
   }, null, 2)
 }
 
+/** What the export view last showed: refreshed as the library changes, unless edited. */
+let shownExport = ''
+
+function refreshExport () {
+  const field = $('library-json')
+  if ($('library-file').hidden || field.value !== shownExport) return
+  field.value = shownExport = libraryFile()
+}
+
 function showLibraryFile () {
   shownAlbum = null
   showView('library-file')
-  $('library-json').value = libraryFile()
+  $('library-json').value = shownExport = libraryFile()
   say('')
   renderLibrary()
 }
@@ -584,6 +604,15 @@ function magnetFor (torrent, typed) {
  * Add the albums of a library file to this library. Nothing is opened: each
  * album is asked for, and Spore asks the reader, when it is first clicked.
  */
+function looksLikeLibrary (text) {
+  try {
+    const file = JSON.parse(text)
+    return Boolean(file) && file.mycelium === LIBRARY_FORMAT && Array.isArray(file.albums)
+  } catch {
+    return false
+  }
+}
+
 function importLibrary (text) {
   let file
   try {
@@ -602,7 +631,9 @@ function importLibrary (text) {
     if (!infoHash) { skipped++; continue }
     if (library.some(e => e.infoHash === infoHash)) continue
     const name = typeof album.name === 'string' && album.name.trim() ? album.name.trim().slice(0, 200) : infoHash
-    library.push({ infoHash, magnet, name, added: Date.now() })
+    // Kept as a plain magnet, whatever the file held (a link to some gate,
+    // say): what Copy magnet and Export hand on is always one.
+    library.push({ infoHash, magnet: magnetFor({ infoHash, name }, magnet), name, added: Date.now() })
     added++
   }
   const saved = !added || saveLibrary()
@@ -611,7 +642,7 @@ function importLibrary (text) {
   say(`Imported ${added} album${added === 1 ? '' : 's'}` +
     (skipped ? `; ${skipped} had no usable magnet.` : '.') +
     (added ? ' Click one to connect: Spore will ask you first.' : ''))
-  if (!$('library-file').hidden) $('library-json').value = libraryFile()
+  if (!$('library-file').hidden) $('library-json').value = shownExport = libraryFile()
 }
 
 /* -------------------------------------------------------------------------- */
