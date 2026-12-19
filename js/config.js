@@ -142,6 +142,14 @@ export const WHOLE_SITE_BYTES = 50_000_000
 export const KEEP_IN_MEMORY_BYTES = 500_000_000
 
 /**
+ * How long keeping waits with no new piece before it gives up. Keeping fetches
+ * a whole torrent; a swarm whose last seeder left would otherwise hold it, and
+ * every keep or forget of that torrent behind it, for as long as the tab is
+ * open. Long enough for a slow peer to come back with the next piece.
+ */
+export const KEEP_STALL_MS = 3 * 60_000
+
+/**
  * What a .zip may be.
  *
  * There is no limit on how large a published site may be, and there must not

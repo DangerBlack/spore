@@ -3961,6 +3961,19 @@ async function checkLargeSitesFetchedAsRead () {
     `without done ${fetchedWithoutDone}, partial settled ${settledPartial}, counted ${counts.at(-1)}`)
   check('and a torrent closed while it is fetched ends the keeping with a reason', /closed/.test(closedTells), closedTells)
 
+  // A swarm that stops sending: keeping gives up, rather than holding the
+  // torrent, and every keep or forget of it, for the life of the tab.
+  const stalled = Object.assign(new EventEmitter(), {
+    ready: true, done: false, progress: 0.5, pieces: new Array(10).fill(0),
+    bitfield: { get: i => i < 5 },
+    select () {}
+  })
+  const stallTells = await Promise.race([
+    fetchWhole(stalled, () => {}, { stallMs: 300 }).then(() => 'resolved', err => err.message),
+    wait(3000).then(() => 'hung')
+  ])
+  check('keeping gives up on a swarm that stops sending, and says so', /no peer sent the rest/.test(stallTells), stallTells)
+
   const publisher = await browser.createBrowserContext().then(c => c.newPage())
   const reader = await browser.createBrowserContext().then(c => c.newPage())
   try {
@@ -4744,7 +4757,7 @@ async function checkApps (gateOrigin, label) {
     const keepRefused = await ask(site, albumMagnet, 'app/keep')
     check(`${label}apps: keeping asks the reader, saying how much, and a no keeps nothing`,
       keepRefused?.ok === false && asked.length === 1 && /seed it every time you open Spore/.test(asked[0]) &&
-      /on this device: [\d.]+ [kKMG]?B\./.test(asked[0]) && !/which you let this site use/.test(asked[0]) &&
+      /on this device: [\d.]+ [kKMG]?B\./.test(asked[0]) && !/which this torrent was opened with/.test(asked[0]) &&
       !(await kept(album)), JSON.stringify(keepRefused))
     asked.length = 0
     const keptNow = await ask(site, albumMagnet, 'app/keep')
