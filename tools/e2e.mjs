@@ -5105,6 +5105,11 @@ async function checkMusicExample (gateOrigin) {
         mycelium: 1, albums: [{ name: 'From the swarm', magnet: 'f'.repeat(40) }]
       })], 'library.json')], { name: 'library.json' })
       window.__sharedLibrary = shared.infoHash
+      // A website: no music, and a .json that is not a library.
+      const site = await seedTorrent([
+        file(['<!doctype html><p>hi</p>'], 'a-site/index.html'), file(['{"name":"a site"}'], 'a-site/manifest.json')
+      ], { name: 'a-site' })
+      window.__notMusic = site.infoHash
       const files = []
       for (const name of ['index.html', 'app.js', 'tags.js', 'style.css', 'README.md']) {
         const res = await fetch(`/example-music/${name}`, { cache: 'no-store' })
@@ -5233,9 +5238,21 @@ async function checkMusicExample (gateOrigin) {
     check('example-music: importing refuses what is not a library, adds what is, as text',
       /not JSON/.test(imported.refused) && /Imported 2 albums; 1 had no usable magnet/.test(imported.said) &&
       imported.titles.includes('Pasted <b>in</b>') && imported.titles.includes('A gate link') &&
-      imported.bold === 0 && imported.exported.length === 3,
+      imported.bold === 0 && imported.exported.length === 3 &&
+      imported.exported.every(m => m.startsWith('magnet:?xt=urn:btih:')),
       JSON.stringify(imported))
     check('example-music: a space typed in the library text is not taken for play or pause', imported.typed === true)
+
+    // The export on screen follows the library: an album removed meanwhile
+    // is not in it, and so cannot be imported back by mistake.
+    const followed = await site.evaluate(async () => {
+      const item = [...document.querySelectorAll('.library-item')].find(b => /A gate link/.test(b.textContent))
+      item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
+      document.getElementById('menu-remove').click()
+      return JSON.parse(document.getElementById('library-json').value).albums.map(a => a.name)
+    })
+    check('example-music: the export shown follows the library as albums are removed',
+      !followed.includes('A gate link') && followed.length === 2, JSON.stringify(followed))
 
     const sharedHash = await page.evaluate(() => window.__sharedLibrary)
     await site.$eval('#add-magnet', (input, h) => { input.value = h }, sharedHash)
@@ -5244,6 +5261,16 @@ async function checkMusicExample (gateOrigin) {
       () => [...document.querySelectorAll('.library-title')].some(t => t.textContent === 'From the swarm'),
       { timeout: 30_000 }).then(() => true, () => false)
     check('example-music: a library published as a torrent is imported from its magnet', fromSwarm)
+
+    const notMusic = await page.evaluate(() => window.__notMusic)
+    await site.$eval('#add-magnet', (input, h) => { input.value = h }, notMusic)
+    await site.click('#add-button')
+    const saidOfSite = await site.waitForFunction(() => {
+      const text = document.getElementById('status').textContent
+      return /no music|not a Mycelium/.test(text) && text
+    }, { timeout: 30_000 }).then(h => h.jsonValue(), () => 'nothing said')
+    check('example-music: a website with a .json in it is said to have no music, not taken for a library',
+      /has no music/.test(saidOfSite), saidOfSite)
   } finally {
     questions.stop()
     await context.close()
