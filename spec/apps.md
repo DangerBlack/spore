@@ -168,6 +168,17 @@ over.
 Either way, joining a swarm shows the reader's IP to its peers. The prompt
 says so. Spore does not promise anonymity anywhere.
 
+### Known limits
+
+- **Trackers for a torrent already running.** Spore cannot add trackers to a
+  torrent in the client. A tracker the running torrent lacks is not offered
+  until that torrent ends; an open nobody answers ends within a minute.
+- **Two gate tabs and a gate dialog.** While the tab that holds a torrent
+  shows one of the gate's own blocking dialogs (Keep, the scripts warning), a
+  second gate tab without the torrent answers 404, and after
+  `NOT_FOUND_GRACE_MS` that 404 is served: a site's audio stops instead of
+  stalling. With one gate tab it stalls and resumes.
+
 ## Not done, on purpose
 
 The issue proposes more, and this design does not build it:

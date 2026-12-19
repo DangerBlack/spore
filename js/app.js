@@ -453,8 +453,10 @@ async function open (ref) {
   } catch (err) {
     return fail(err)
   }
+  // Being opened by the gate: not to be closed for an app meanwhile. Kept as
+  // the gate's own only once it has opened.
   const joiningNow = parsed.infoHash ?? base32ToHex(/xt=urn:btih:([^&]+)/i.exec(parsed.magnetURI)?.[1] ?? '')
-  if (joiningNow) gateOpened.add(joiningNow)
+  if (joiningNow) gateJoining.add(joiningNow)
 
   ui.address.value = ref
   stopWatchingAuthor()
@@ -476,7 +478,8 @@ async function open (ref) {
 
     if (parsed.infoHash) await restoreOne(getClient(), parsed.infoHash, join)
 
-    const torrent = await openTorrent(parsed.magnetURI, join)
+    const torrent = await openTorrent(parsed.magnetURI, join).finally(() => gateJoining.delete(joiningNow))
+    gateOpened.add(torrent.infoHash)
     stopJoining()
 
     const entry = findEntry(torrent)
@@ -741,12 +744,14 @@ function stopAsking (site) {
   forgetSite(site, gateUses).catch(() => {})
 }
 
-/** Torrents the gate has opened itself in this tab: never closed for an app. */
+/** Torrents the gate has opened itself in this tab, or is opening: never closed for an app. */
 const gateOpened = new Set()
+const gateJoining = new Set()
 
 /** Whether the gate itself uses a torrent: shown, opened, or kept on this device. */
 async function gateUses (infoHash) {
-  return current?.torrent.infoHash === infoHash || gateOpened.has(infoHash) || await isKept(infoHash)
+  return current?.torrent.infoHash === infoHash || gateOpened.has(infoHash) || gateJoining.has(infoHash) ||
+    await isKept(infoHash)
 }
 
 /** How the reader knows a site, for a question about it. */
