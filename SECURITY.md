@@ -352,9 +352,11 @@ published apart from it, say. The design, and what it leaves out, is in
 - The grant is stored against both infohashes (`spore.reads-allowed`). It is
   forgotten when the site's scripts are turned off, and it counts only while
   they are on.
-- The gate joins the torrent with a magnet it builds from the infohash and its
-  own trackers. Trackers or web seeds in the site's magnet are dropped, so a
-  granted site cannot have the gate connect wherever it likes.
+- The gate joins the torrent with a magnet it builds itself: the infohash, its
+  own trackers, and those `wss://` trackers of the site's magnet that the
+  reader agreed to, each named in the dialog. A tracker not agreed to is never
+  called: under an existing grant, a new one is asked about again. Web seeds
+  and anything else in the site's magnet are dropped.
 - The worker (shared origin) or the gate's `relayRequest` (isolation on)
   checks the grant on every request. It refuses another torrent's file when it
   would run: shown as a page (`document`, `iframe`, `frame`, `object`,
@@ -383,7 +385,8 @@ its check removed:
 - the read is refused before the grant, after scripts go off, and when the
   scripts permission is gone some other way;
 - the grant is not given for a page or a worker;
-- the gate joins through its own trackers, not the site's;
+- the magnet's trackers are named and used only once agreed to, and a new
+  one under an old grant is asked about;
 - the gate ignores a request that comes from anything but the viewer's site.
 
 ## The gate's own policy

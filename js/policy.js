@@ -96,9 +96,55 @@ export function allowRead (site, other) {
 
 export function forgetReads (site) {
   const reads = loadReads()
-  if (!(site in reads)) return
-  delete reads[site]
-  saveReads(reads)
+  if (site in reads) {
+    delete reads[site]
+    saveReads(reads)
+  }
+  const trackers = loadTrackers()
+  if (site in trackers) {
+    delete trackers[site]
+    saveTrackers(trackers)
+  }
+}
+
+/*
+ * The trackers a torrent's magnet named, which the reader agreed the gate may
+ * announce to on that site's behalf: `{ "<A>": { "<B>": ["wss://…"] } }`. They
+ * see the reader's IP, so each one is asked about, and kept with the grant.
+ */
+
+const TRACKERS_KEY = 'spore.read-trackers'
+
+function loadTrackers () {
+  try {
+    const stored = JSON.parse(localStorage.getItem(TRACKERS_KEY) ?? '{}')
+    return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveTrackers (trackers) {
+  try {
+    localStorage.setItem(TRACKERS_KEY, JSON.stringify(trackers))
+  } catch {}
+}
+
+/** The trackers the reader let `site` have the gate use for torrent `other`. */
+export function trackersAllowed (site, other) {
+  if (!readAllowed(site, other)) return []
+  const list = loadTrackers()[site]?.[other]
+  return Array.isArray(list) ? list.filter(url => typeof url === 'string') : []
+}
+
+export function allowTrackers (site, other, urls) {
+  if (!INFOHASH.test(site) || !INFOHASH.test(other) || urls.length === 0) return
+  const trackers = loadTrackers()
+  const forSite = trackers[site] && typeof trackers[site] === 'object' ? trackers[site] : {}
+  const known = Array.isArray(forSite[other]) ? forSite[other] : []
+  forSite[other] = [...new Set([...known, ...urls])]
+  trackers[site] = forSite
+  saveTrackers(trackers)
 }
 
 /** Answer the worker's policy questions. */

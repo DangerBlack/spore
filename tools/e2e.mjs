@@ -4679,20 +4679,39 @@ async function checkApps (gateOrigin, label) {
     check(`${label}apps: asking again under a grant does not ask the reader again`,
       again?.ok === true && asked.length === 0, JSON.stringify(again).slice(0, 80))
 
-    // The site's trackers are not the gate's to call: a granted site could
-    // otherwise have Spore connect anywhere, unasked. And two asks at once for
-    // a torrent not yet joined share one join instead of failing the second.
+    // The same album by a base32 infohash, as archive.org writes its magnets.
+    let bits = ''
+    for (const byte of Buffer.from(album, 'hex')) bits += byte.toString(2).padStart(8, '0')
+    const base32 = bits.match(/.{5}/g).map(b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[parseInt(b, 2)]).join('')
+    asked.length = 0
+    const byBase32 = await ask(site, `magnet:?xt=urn:btih:${base32}&dn=album`)
+    check(`${label}apps: a base32 infohash is the same torrent, under the same grant`,
+      byBase32?.ok === true && byBase32.infoHash === album && asked.length === 0, JSON.stringify(byBase32).slice(0, 120))
+
+    // A magnet's own wss:// trackers are the reader's to agree to, by name:
+    // asked about, then used; a new one under an old grant asked about again,
+    // never used silently.
     const absent = 'd'.repeat(40)
+    const tracked = `magnet:?xt=urn:btih:${absent}&tr=${encodeURIComponent('wss://tracker.invalid/album')}`
     asked.length = 0
     // Not awaited: nobody seeds it. The frame reloads later, ending the wait.
-    ask(site, `magnet:?xt=urn:btih:${absent}&tr=${encodeURIComponent('wss://tracker.invalid/leak')}`).catch(() => {})
+    ask(site, tracked).catch(() => {})
     const announced = await page.waitForFunction(async h => {
       const { getClient } = await import('/js/swarm.js')
       const torrent = await getClient().get(h)
       return torrent && JSON.stringify(torrent.announce ?? [])
     }, { timeout: 15_000 }, absent).then(h => h.jsonValue(), () => 'never joined')
-    check(`${label}apps: the gate joins through its own trackers, not the site's`,
-      announced !== 'never joined' && !announced.includes('tracker.invalid'), announced)
+    check(`${label}apps: the magnet's own trackers are named to the reader, and used once agreed to`,
+      asked.length === 1 && asked[0].includes('wss://tracker.invalid/album') && announced.includes('tracker.invalid'),
+      `asked ${asked.length}; ${announced}`)
+
+    asked.length = 0
+    refuseNext = true
+    const newTracker = await ask(site, `${albumMagnet}&tr=${encodeURIComponent('wss://other.invalid/')}`)
+    const declinedAgain = await ask(site, `${albumMagnet}&tr=${encodeURIComponent('wss://other.invalid/')}`)
+    check(`${label}apps: a new tracker under an old grant is asked about; a no still opens the album`,
+      asked.length === 1 && asked[0].includes('wss://other.invalid/') && newTracker?.ok === true && declinedAgain?.ok === true,
+      `asked ${asked.length}: ${JSON.stringify(newTracker).slice(0, 60)}`)
     const both = await page.evaluate(async () => {
       const { openTorrent } = await import('/js/swarm.js')
       const magnet = `magnet:?xt=urn:btih:${'e'.repeat(40)}`
