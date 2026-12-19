@@ -5032,11 +5032,39 @@ async function checkMusicExample (gateOrigin) {
       for (let i = 0; i < rate * 2; i++) wav.setInt16(44 + i * 2, Math.sin(i / 7) * 3000, true)
       const file = (parts, path) => { const f = new File(parts, path.split('/').pop()); f.fullPath = path; return f }
       const { seedTorrent } = await import('/js/swarm.js')
+      // An mp3 that is only an ID3v2.3 tag: a UTF-16 title, a Latin-1 artist,
+      // an album, a track number and a cover. Enough to read; it does not play.
+      const frame = (id, body) => {
+        const out = new Uint8Array(10 + body.length)
+        out.set([...id].map(c => c.charCodeAt(0)))
+        new DataView(out.buffer).setUint32(4, body.length)
+        out.set(body, 10)
+        return out
+      }
+      const latin = (t) => Uint8Array.from([0, ...[...t].map(c => c.charCodeAt(0))])
+      const utf16 = (t) => Uint8Array.from([1, 0xff, 0xfe, ...[...t].flatMap(c => [c.charCodeAt(0) & 255, c.charCodeAt(0) >> 8])])
+      const png = new Uint8Array(await (await new Promise(r => {
+        const c = document.createElement('canvas'); c.width = c.height = 4
+        const g = c.getContext('2d'); g.fillStyle = '#c03'; g.fillRect(0, 0, 4, 4); c.toBlob(r, 'image/png')
+      })).arrayBuffer())
+      const apic = Uint8Array.from([0, ...[...'image/png'].map(c => c.charCodeAt(0)), 0, 3, 0, ...png])
+      const frames = [frame('TIT2', utf16('Tagged ★ Title')), frame('TPE1', latin('Some Artist')),
+        frame('TALB', latin('Tagged Album')), frame('TRCK', latin('3/3')), frame('APIC', apic)]
+      const size = frames.reduce((n, f) => n + f.length, 0) + 64
+      const tag = new Uint8Array(10 + size)
+      tag.set([0x49, 0x44, 0x33, 3, 0, 0, (size >> 21) & 127, (size >> 14) & 127, (size >> 7) & 127, size & 127])
+      frames.reduce((at, f) => { tag.set(f, at); return at + f.length }, 10)
+
       const albumTorrent = await seedTorrent([
-        file([wav.buffer], 'Test Album/01 - First.wav'), file([wav.buffer], 'Test Album/02 - Second.wav')
+        file([wav.buffer], 'Test Album/01 - First.wav'), file([wav.buffer], 'Test Album/02 - Second.wav'),
+        file([tag], 'Test Album/03 - untitled.mp3')
       ], { name: 'Test Album' })
+      const shared = await seedTorrent([file([JSON.stringify({
+        mycelium: 1, albums: [{ name: 'From the swarm', magnet: 'f'.repeat(40) }]
+      })], 'library.json')], { name: 'library.json' })
+      window.__sharedLibrary = shared.infoHash
       const files = []
-      for (const name of ['index.html', 'app.js', 'style.css', 'README.md']) {
+      for (const name of ['index.html', 'app.js', 'tags.js', 'style.css', 'README.md']) {
         const res = await fetch(`/example-music/${name}`, { cache: 'no-store' })
         files.push(file([await res.blob()], `example-music/${name}`))
       }
@@ -5054,13 +5082,46 @@ async function checkMusicExample (gateOrigin) {
     let site = await siteFrame(page)
     await site.$eval('#add-magnet', (input, h) => { input.value = h }, album)
     await site.click('#add-button')
-    await site.waitForFunction(() => document.querySelectorAll('.track').length === 2, { timeout: 30_000 }).catch(() => {})
+    await site.waitForFunction(() => document.querySelectorAll('.track').length === 3, { timeout: 30_000 }).catch(() => {})
     const shown = await site.evaluate(() => ({
-      title: document.getElementById('album-title').textContent,
-      tracks: [...document.querySelectorAll('.track-title')].map(t => t.textContent)
+      tracks: [...document.querySelectorAll('.track-title')].map(t => t.firstChild.textContent)
     }))
     check('example-music: adding the album lists it, tracks in order, titles cleaned',
-      shown.title === 'Test Album' && shown.tracks.join('|') === 'First|Second', JSON.stringify(shown))
+      shown.tracks.slice(0, 2).join('|') === 'First|Second', JSON.stringify(shown))
+
+    const tagged = await site.waitForFunction(() => document.getElementById('album-title').textContent === 'Tagged Album' && {
+      tracks: [...document.querySelectorAll('.track-title')].map(t => t.firstChild.textContent),
+      detail: document.getElementById('album-detail').textContent,
+      cover: document.querySelector('#album-cover img')?.src ?? ''
+    }, { timeout: 20_000 }).then(h => h.jsonValue(), () => 'no tags')
+    check('example-music: mp3 tags name the album, the track and the artist, and give the cover',
+      tagged.tracks?.[2] === 'Tagged ★ Title' && /^Some Artist/.test(tagged.detail) && tagged.cover.startsWith('blob:'),
+      JSON.stringify(tagged))
+
+    const copied = await site.evaluate(async () => {
+      document.getElementById('copy-magnet').click()
+      await new Promise(r => setTimeout(r, 300))
+      return { status: document.getElementById('status').textContent, field: document.querySelector('.copy-field')?.value ?? '' }
+    })
+    check('example-music: "Copy magnet" copies it, or shows it selected to copy',
+      /Magnet copied/.test(copied.status) || copied.field === album, JSON.stringify(copied))
+
+    // Shuffle: every track once, the first the one picked.
+    await site.click('#shuffle')
+    const order = await site.evaluate(async () => {
+      const audio = document.getElementById('audio')
+      audio.muted = true
+      const seen = []
+      document.querySelectorAll('.track')[1].click()
+      for (let i = 0; i < 3; i++) {
+        seen.push(document.getElementById('now-title').textContent)
+        document.getElementById('next').click()
+      }
+      return { seen, pressed: document.getElementById('shuffle').getAttribute('aria-pressed') }
+    })
+    check('example-music: shuffle plays each track once, from the one picked',
+      order.pressed === 'true' && order.seen[0] === 'Second' && new Set(order.seen).size === 3, JSON.stringify(order))
+    await site.click('#shuffle')
 
     await site.evaluate(() => document.querySelector('.track').click())
     const played = await site.waitForFunction(() => {
@@ -5071,8 +5132,47 @@ async function checkMusicExample (gateOrigin) {
 
     // Back later: the library is kept.
     await page.evaluate(() => { const v = document.getElementById('viewer'); v.src = v.src })
-    const kept = await settle(page, () => document.querySelector('.library-title')?.textContent, t => t === 'Test Album')
-    check('example-music: the library is still there after a reload', kept === 'Test Album', kept)
+    const kept = await settle(page, () => document.querySelector('.library-title')?.textContent, t => t === 'Some Artist — Tagged Album')
+    check('example-music: the library is still there after a reload, named by its tags', kept === 'Some Artist — Tagged Album', kept)
+
+    // The library as a file: out, back in, and in from a torrent.
+    site = await siteFrame(page)
+    await site.click('#export-library')
+    const exported = await site.$eval('#library-json', t => JSON.parse(t.value))
+    check('example-music: export lists every album with its magnet',
+      exported.mycelium === 1 && exported.albums.length === 1 && exported.albums[0].magnet === album, JSON.stringify(exported))
+
+    const base32 = 'MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U' // any 32 base32 characters are an infohash
+    const imported = await site.evaluate(async (b32) => {
+      const field = document.getElementById('library-json')
+      field.value = 'not json'
+      document.getElementById('import-pasted').click()
+      const refused = document.getElementById('status').textContent
+      field.value = JSON.stringify({ mycelium: 1, albums: [
+        { name: 'Pasted <b>in</b>', magnet: `magnet:?xt=urn:btih:${b32}&dn=x` },
+        { name: 'No magnet', magnet: 'https://example.com/' }
+      ] })
+      document.getElementById('import-pasted').click()
+      return {
+        refused,
+        said: document.getElementById('status').textContent,
+        titles: [...document.querySelectorAll('.library-title')].map(t => t.textContent),
+        bold: document.querySelectorAll('.library b').length,
+        exported: JSON.parse(field.value).albums.map(a => a.magnet)
+      }
+    }, base32)
+    check('example-music: importing refuses what is not a library, adds what is, as text',
+      /not JSON/.test(imported.refused) && /Imported 1 album; 1 had no usable magnet/.test(imported.said) &&
+      imported.titles.includes('Pasted <b>in</b>') && imported.bold === 0 && imported.exported.length === 2,
+      JSON.stringify(imported))
+
+    const sharedHash = await page.evaluate(() => window.__sharedLibrary)
+    await site.$eval('#add-magnet', (input, h) => { input.value = h }, sharedHash)
+    await site.click('#add-button')
+    const fromSwarm = await site.waitForFunction(
+      () => [...document.querySelectorAll('.library-title')].some(t => t.textContent === 'From the swarm'),
+      { timeout: 30_000 }).then(() => true, () => false)
+    check('example-music: a library published as a torrent is imported from its magnet', fromSwarm)
   } finally {
     questions.stop()
     await context.close()

@@ -21,6 +21,9 @@
 'use strict'
 
 const STORAGE_KEY = 'mycelium.library'
+const SHUFFLE_KEY = 'mycelium.shuffle'
+const LIBRARY_FORMAT = 1
+const MAX_IMPORT = 1000
 const AUDIO = /\.(mp3|m4a|aac|ogg|oga|opus|flac|wav|webm)$/i
 const IMAGE = /\.(jpe?g|png|webp|gif)$/i
 const COVER_NAMES = /^(cover|folder|front|album|art)\.[a-z]+$/i
@@ -129,9 +132,12 @@ function albumsIn (torrent) {
         title: trackTitle(file.name),
         number: index + 1,
         url: file.url,
+        path: file.path,
         length: file.length,
         album: title
-      }))
+      })),
+      artist: '',
+      year: ''
     })
   }
   return albums.sort((a, b) => naturally.compare(a.title, b.title))
@@ -171,7 +177,9 @@ function renderLibrary () {
       title.textContent = row.label
       const sub = document.createElement('span')
       sub.className = 'library-sub'
-      sub.textContent = row.album ? `${row.album.tracks.length} tracks` : 'Not connected yet'
+      sub.textContent = row.album
+        ? [row.album.artist, `${row.album.tracks.length} tracks`].filter(Boolean).join(' · ')
+        : 'Click to connect'
       text.append(title, sub)
       button.append(text)
       button.addEventListener('click', () => row.album ? showAlbum(row.album) : connect(entry))
@@ -200,13 +208,17 @@ function setCover (box, url) {
   }
 }
 
+function showView (id) {
+  for (const view of ['welcome', 'album-view', 'library-file']) $(view).hidden = view !== id
+}
+
 function showAlbum (album) {
   shownAlbum = album
-  $('welcome').hidden = true
-  $('album-view').hidden = false
+  showView('album-view')
   $('album-title').textContent = album.title
   const bytes = album.tracks.reduce((sum, t) => sum + t.length, 0)
-  $('album-detail').textContent = `${album.tracks.length} tracks · ${size(bytes)}`
+  $('album-detail').textContent = [album.artist, album.year, `${album.tracks.length} tracks`, size(bytes)]
+    .filter(Boolean).join(' · ')
   setCover($('album-cover'), album.cover)
   tintFrom(album.cover)
 
@@ -230,11 +242,17 @@ function showAlbum (album) {
     const title = document.createElement('span')
     title.className = 'track-title'
     title.textContent = track.title
+    if (track.artist && track.artist !== album.artist) {
+      const artist = document.createElement('span')
+      artist.className = 'track-artist'
+      artist.textContent = track.artist
+      title.append(artist)
+    }
     const length = document.createElement('span')
     length.className = 'track-size'
     length.textContent = size(track.length)
     button.append(number, title, length)
-    button.addEventListener('click', () => play(album, index))
+    button.addEventListener('click', () => play(album, index, true))
     item.append(button)
     list.append(item)
   })
@@ -269,7 +287,7 @@ function tintFrom (url) {
 }
 
 function say (text) {
-  $('status').textContent = text
+  $('status').replaceChildren(text)
 }
 
 function size (bytes) {
@@ -290,6 +308,13 @@ async function add () {
     const torrent = await sporeOpen(magnet)
     const albums = albumsIn(torrent)
     if (albums.length === 0) {
+      const shared = torrent.files.find(f => /\.json$/i.test(f.path) && f.length < 1024 * 1024)
+      if (shared) {
+        const res = await fetch(shared.url)
+        importLibrary(await res.text())
+        $('add-magnet').value = ''
+        return
+      }
       say(`“${torrent.name}” has no music in it that this browser can play.`)
       return
     }
@@ -301,6 +326,7 @@ async function add () {
     $('add-magnet').value = ''
     say(albums.length === 1 ? `Added “${albums[0].title}”.` : `Added ${albums.length} albums.`)
     showAlbum(albums[0])
+    readTags(albums)
   } catch (err) {
     say(err.message)
   } finally {
@@ -318,6 +344,7 @@ async function connect (entry) {
     say('')
     if (albums.length) showAlbum(albums[0])
     else renderLibrary()
+    readTags(albums)
   } catch (err) {
     say(err.message)
   }
@@ -330,10 +357,180 @@ function removeShown () {
   saveLibrary()
   opened.delete(infoHash)
   shownAlbum = null
-  $('album-view').hidden = true
-  $('welcome').hidden = false
+  showView('welcome')
   say('Removed from your library. Spore still remembers it may be read; turn scripts off to forget that.')
   renderLibrary()
+}
+
+/* -------------------------------------------------------------------------- */
+/* Tags: titles, artists and covers from the mp3s themselves                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Read the tags of each album's mp3s, one file at a time, and redraw. Only the
+ * front of each file is fetched, and a whole tag only until one holds a cover,
+ * and only when the folder has no image of its own.
+ */
+async function readTags (albums) {
+  for (const album of albums) {
+    if (album.tagged) continue
+    album.tagged = true
+    const tags = []
+    let picture = Boolean(album.cover)
+    for (const track of album.tracks) {
+      if (!/\.mp3$/i.test(track.path)) { tags.push(null); continue }
+      try {
+        const tag = await Tags.read(track.url, { cover: !picture })
+        if (tag && tag.picture) picture = true
+        tags.push(tag)
+      } catch {
+        tags.push(null)
+      }
+    }
+    applyTags(album, tags)
+    // A torrent of one album is listed by what its tags call it from now on.
+    const entry = library.find(e => e.infoHash === album.infoHash)
+    if (entry && albums.length === 1 && tags.some(Boolean)) {
+      entry.name = [album.artist, album.title].filter(Boolean).join(' — ')
+      saveLibrary()
+    }
+    if (shownAlbum === album) showAlbum(album)
+    else renderLibrary()
+    if (queue && queue.album === album) {
+      const track = current()
+      $('now-title').textContent = track.title
+      $('now-album').textContent = [track.artist || album.artist, album.title].filter(Boolean).join(' — ')
+      setCover($('now-cover'), album.cover)
+    }
+  }
+}
+
+function applyTags (album, tags) {
+  const one = key => {
+    const values = new Set(tags.map(t => t && t[key]).filter(Boolean))
+    return values.size === 1 ? [...values][0] : ''
+  }
+  album.tracks.forEach((track, i) => {
+    const tag = tags[i]
+    if (!tag) return
+    if (tag.title) track.title = tag.title
+    if (tag.artist) track.artist = tag.artist
+    track.tagNumber = tag.track
+    track.disc = tag.disc || 1
+  })
+  album.artist = one('artist')
+  album.year = one('year')
+  if (one('album')) album.title = one('album')
+  const picture = tags.find(t => t && t.picture)
+  if (picture && !album.cover) album.cover = URL.createObjectURL(picture.picture)
+
+  // Tag order wins over file names, but only when every track has a number.
+  if (album.tracks.every(t => t.tagNumber)) {
+    const playing = queue && queue.album === album ? current() : null
+    album.tracks.sort((a, b) => a.disc - b.disc || a.tagNumber - b.tagNumber)
+    if (playing) {
+      const index = album.tracks.indexOf(playing)
+      queue.order = orderFor(album, index)
+      queue.at = queue.order.indexOf(index)
+    }
+  }
+  album.tracks.forEach((track, i) => { track.number = i + 1 })
+}
+
+/* -------------------------------------------------------------------------- */
+/* Copying and sharing                                                        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Put text on the clipboard. A site in Spore is a sandboxed frame, where the
+ * clipboard may be refused; then the text is shown, selected, to copy by hand.
+ */
+async function copyText (text, done) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return say(done)
+  } catch {}
+  const field = document.createElement('textarea')
+  field.value = text
+  field.readOnly = true
+  field.className = 'copy-field'
+  say(field)
+  field.focus()
+  field.select()
+  let copied = false
+  try { copied = document.execCommand('copy') } catch {}
+  if (copied) say(done)
+  else $('status').prepend('This browser would not copy it: it is selected below, copy it yourself. ')
+}
+
+function copyMagnet () {
+  if (!shownAlbum) return
+  const entry = library.find(e => e.infoHash === shownAlbum.infoHash)
+  copyText(entry ? entry.magnet : shownAlbum.infoHash, 'Magnet copied. Anyone with Spore can add this album.')
+}
+
+/** The library as a file, the same shape importLibrary reads. */
+function libraryFile () {
+  return JSON.stringify({
+    mycelium: LIBRARY_FORMAT,
+    albums: library.map(({ name, magnet }) => ({ name, magnet }))
+  }, null, 2)
+}
+
+function showLibraryFile () {
+  shownAlbum = null
+  showView('library-file')
+  $('library-json').value = libraryFile()
+  say('')
+  renderLibrary()
+}
+
+/** "magnet:?xt=urn:btih:…" or a bare infohash → lowercase hex, or null. */
+function infoHashOf (magnet) {
+  const text = String(magnet).trim()
+  const bare = /^[0-9a-f]{40}$/i.exec(text)
+  if (bare) return text.toLowerCase()
+  const btih = /[?&]xt=urn:btih:([0-9a-z]+)/i.exec(text)
+  if (!btih) return null
+  const id = btih[1]
+  if (/^[0-9a-f]{40}$/i.test(id)) return id.toLowerCase()
+  if (!/^[a-z2-7]{32}$/i.test(id)) return null
+  let bits = ''
+  for (const c of id.toUpperCase()) bits += 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')
+  return bits.match(/.{4}/g).map(b => parseInt(b, 2).toString(16)).join('')
+}
+
+/**
+ * Add the albums of a library file to this library. Nothing is opened: each
+ * album is asked for, and Spore asks the reader, when it is first clicked.
+ */
+function importLibrary (text) {
+  let file
+  try {
+    file = JSON.parse(text)
+  } catch {
+    return say('That is not a Mycelium library: it is not JSON.')
+  }
+  if (!file || file.mycelium !== LIBRARY_FORMAT || !Array.isArray(file.albums)) {
+    return say('That is not a Mycelium library.')
+  }
+  let added = 0
+  let skipped = 0
+  for (const album of file.albums.slice(0, MAX_IMPORT)) {
+    const magnet = album && typeof album.magnet === 'string' ? album.magnet.trim().slice(0, 4096) : ''
+    const infoHash = magnet && infoHashOf(magnet)
+    if (!infoHash) { skipped++; continue }
+    if (library.some(e => e.infoHash === infoHash)) continue
+    const name = typeof album.name === 'string' && album.name.trim() ? album.name.trim().slice(0, 200) : infoHash
+    library.push({ infoHash, magnet, name, added: Date.now() })
+    added++
+  }
+  saveLibrary()
+  renderLibrary()
+  say(`Imported ${added} album${added === 1 ? '' : 's'}` +
+    (skipped ? `; ${skipped} had no usable magnet.` : '.') +
+    (added ? ' Click one to connect: Spore will ask you first.' : ''))
+  if (!$('library-file').hidden) $('library-json').value = libraryFile()
 }
 
 /* -------------------------------------------------------------------------- */
@@ -341,15 +538,37 @@ function removeShown () {
 /* -------------------------------------------------------------------------- */
 
 const audio = $('audio')
-let queue = null // { album, index }
+/** What plays: the album, the order its tracks play in, and where we are in it. */
+let queue = null // { album, order: [track index], at }
+let shuffle = localStorage.getItem(SHUFFLE_KEY) === 'on'
 
-function play (album, index) {
-  queue = { album, index }
+const current = () => queue && queue.album.tracks[queue.order[queue.at]]
+
+/** Track indexes in playing order, `first` first. */
+function orderFor (album, first) {
+  const order = album.tracks.map((_, i) => i)
+  if (!shuffle) return order
+  const rest = order.filter(i => i !== first)
+  for (let i = rest.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[rest[i], rest[j]] = [rest[j], rest[i]]
+  }
+  return [first, ...rest]
+}
+
+/** Play `album` from track `index`; `fresh` starts a new order. */
+function play (album, index, fresh = true) {
+  if (fresh || !queue || queue.album !== album) {
+    const order = orderFor(album, index)
+    queue = { album, order, at: order.indexOf(index) }
+  } else {
+    queue.at = queue.order.indexOf(index)
+  }
   const track = album.tracks[index]
   audio.src = track.url
   audio.play().catch(err => say(`It would not play: ${err.message}`))
   $('now-title').textContent = track.title
-  $('now-album').textContent = album.title
+  $('now-album').textContent = [track.artist || album.artist, album.title].filter(Boolean).join(' — ')
   setCover($('now-cover'), album.cover)
   markPlaying()
   renderLibrary()
@@ -358,8 +577,19 @@ function play (album, index) {
 
 function step (by) {
   if (!queue) return
-  const index = queue.index + by
-  if (index >= 0 && index < queue.album.tracks.length) play(queue.album, index)
+  const at = queue.at + by
+  if (at >= 0 && at < queue.order.length) play(queue.album, queue.order[at], false)
+}
+
+function setShuffle (on) {
+  shuffle = on
+  try { localStorage.setItem(SHUFFLE_KEY, on ? 'on' : 'off') } catch {}
+  $('shuffle').setAttribute('aria-pressed', String(on))
+  if (queue) {
+    const playing = queue.order[queue.at]
+    queue.order = orderFor(queue.album, playing)
+    queue.at = queue.order.indexOf(playing)
+  }
 }
 
 function toggle () {
@@ -372,7 +602,7 @@ function toggle () {
 }
 
 function markPlaying () {
-  const url = queue && queue.album.tracks[queue.index].url
+  const url = queue && current().url
   for (const button of document.querySelectorAll('.track')) {
     button.classList.toggle('playing', button.dataset.url === url)
   }
@@ -383,6 +613,7 @@ function mediaSession (track, album) {
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title,
+      artist: track.artist || album.artist,
       album: album.title,
       artwork: album.cover ? [{ src: album.cover }] : []
     })
@@ -436,8 +667,20 @@ $('next').addEventListener('click', () => step(1))
 $('play-album').addEventListener('click', () => {
   if (!shownAlbum) return
   if (queue && queue.album.id === shownAlbum.id) toggle()
-  else play(shownAlbum, 0)
+  else play(shownAlbum, shuffle ? Math.floor(Math.random() * shownAlbum.tracks.length) : 0)
 })
+$('shuffle').addEventListener('click', () => setShuffle(!shuffle))
+$('copy-magnet').addEventListener('click', copyMagnet)
+$('export-library').addEventListener('click', showLibraryFile)
+$('import-pasted').addEventListener('click', () => importLibrary($('library-json').value))
+$('import-file').addEventListener('change', async event => {
+  const file = event.target.files[0]
+  event.target.value = ''
+  if (!file) return
+  if (file.size > 1024 * 1024) return say('That file is too big to be a Mycelium library.')
+  importLibrary(await file.text())
+})
+$('copy-library').addEventListener('click', () => copyText($('library-json').value, 'Library copied.'))
 $('remove-album').addEventListener('click', removeShown)
 $('add-button').addEventListener('click', add)
 $('add-magnet').addEventListener('keydown', event => { if (event.key === 'Enter') add() })
@@ -450,4 +693,5 @@ document.addEventListener('keydown', event => {
 })
 
 setCover($('now-cover'), null)
+setShuffle(shuffle)
 renderLibrary()
