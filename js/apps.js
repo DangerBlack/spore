@@ -28,19 +28,16 @@ const MAX_TRACKERS = 8
 /** Longer than this, a tracker address is not offered: the reader must be able to read all of it. */
 const MAX_TRACKER_LENGTH = 200
 
-/**
- * What the reader said no to in this tab, as `site other` or `site other
- * tracker`: not asked again until the site's scripts go off (forgetSite). A
- * no is about one torrent or one tracker, never the whole site: asking must
- * stay possible.
- */
-const declined = new Set()
-
 /** Sites with a question on screen: one at a time each, the rest are told so. */
 const asking = new Set()
 
-/** Torrents this module added to the client, by the site that asked: closed when its grants go. */
-const addedFor = new Map()
+/**
+ * Which sites hold each torrent through a grant (infohash → sites), and which
+ * of those torrents this module added to the client. One it added is closed
+ * when no site holds it any more and the gate does not use it itself.
+ */
+const holders = new Map()
+const addedHere = new Set()
 
 /** Spore's own trackers, as URL parsing writes them, so a magnet's copy of one is not offered as the magnet's. */
 const OWN_TRACKERS = new Set(DEFAULT_TRACKERS.map(t => { try { return new URL(t).href } catch { return t } }))
@@ -84,11 +81,11 @@ export async function answerOpen ({ site, siteName, magnet, port, scope, ask, in
   // tracker not agreed to is never called.
   const offered = trackersIn(parsed.magnetURI)
   const granted = readAllowed(site, other)
-  if (!granted && declined.has(`${site} ${other}`)) return no('The reader said no to that torrent.')
-  const fresh = granted
-    ? offered.filter(url => !trackersAllowed(site, other).includes(url) && !declined.has(`${site} ${other} ${url}`))
-    : offered
+  const fresh = granted ? offered.filter(url => !trackersAllowed(site, other).includes(url)) : offered
 
+  // Asked every time something is not agreed to yet: a no is not remembered,
+  // because asking again must stay possible. A site that will not stop is
+  // held to one question at a time, and "Stop this site asking" ends it.
   if (!granted || fresh.length > 0) {
     if (asking.has(site)) return no('Spore is already asking the reader something for this site. Ask again when it is answered.')
     asking.add(site)
@@ -106,19 +103,13 @@ export async function answerOpen ({ site, siteName, magnet, port, scope, ask, in
     if (!scriptsAllowed(site)) return no('The site\'s scripts were turned off.')
     if (answer === 'stop') return no('The reader stopped this site from asking.')
     if (!granted) {
-      if (answer !== 'allow') {
-        declined.add(`${site} ${other}`)
-        return no('The reader said no to that torrent.')
-      }
+      if (answer !== 'allow') return no('The reader said no to that torrent.')
       allowRead(site, other)
       allowTrackers(site, other, offered)
     } else if (answer === 'allow') {
       allowTrackers(site, other, fresh)
-    } else {
-      // Already granted; a no is about the trackers only, and the torrent is
-      // opened without them.
-      for (const url of fresh) declined.add(`${site} ${other} ${url}`)
     }
+    // Already granted and the trackers refused: opened without them.
   }
 
   // Built by the gate: its own trackers, and of the site's only those agreed
@@ -127,11 +118,20 @@ export async function answerOpen ({ site, siteName, magnet, port, scope, ask, in
   const agreed = trackersAllowed(site, other).filter(url => offered.includes(url))
   const magnetURI = [magnetFor(other), ...agreed.map(url => `tr=${encodeURIComponent(url)}`)].join('&')
 
+  // Held from before the first wait, so a revocation meanwhile finds it.
+  hold(site, other)
   let torrent
   try {
-    torrent = await join(site, other, magnetURI, inUse)
+    if (!(await getClient().get(other))) addedHere.add(other)
+    torrent = await openTorrent(magnetURI)
   } catch (err) {
+    await release(site, other, inUse)
     return no(err instanceof SiteNotFound ? 'No peer answered for that torrent.' : `It could not be opened: ${err.message}`)
+  }
+  // Taken back while it was joining: let go of it, and say so.
+  if (!readAllowed(site, other)) {
+    await release(site, other, inUse)
+    return no('The permission to read it was taken back.')
   }
 
   const files = torrent.files.slice(0, MAX_LISTED_FILES).map(file => {
@@ -147,66 +147,45 @@ export async function answerOpen ({ site, siteName, magnet, port, scope, ask, in
   })
 }
 
-/**
- * Open `other` for `site`.
- *
- * A torrent keeps the trackers it was added with, and Spore cannot add more to
- * a running one. So one this module added that nobody answered is closed when
- * the attempt fails, not left in the client: the next request, perhaps with
- * trackers agreed to since, or the reader pasting the full magnet, starts
- * afresh. While an attempt is still running, a later one shares it, trackers
- * and all, until it ends.
- */
-async function join (site, other, magnetURI, inUse) {
-  // Recorded before the wait, not after: a torrent nobody answers is still in
-  // the client, announcing, and is ours to close.
-  const added = !(await getClient().get(other))
-  if (added) {
-    if (!addedFor.has(site)) addedFor.set(site, new Set())
-    addedFor.get(site).add(other)
-  }
-  try {
-    return await openTorrent(magnetURI)
-  } catch (err) {
-    if (added && !(await inUse(other))) {
-      for (const set of addedFor.values()) set.delete(other)
-      await close(other)
-    }
-    throw err
-  }
+function hold (site, other) {
+  if (!holders.has(other)) holders.set(other, new Set())
+  holders.get(other).add(site)
 }
 
-async function close (infoHash) {
-  const torrent = await getClient().get(infoHash)
+/** `site` no longer holds `other`: closed if nobody else does and the gate does not use it. */
+async function release (site, other, inUse) {
+  const sites = holders.get(other)
+  sites?.delete(site)
+  if (sites?.size) return
+  holders.delete(other)
+  if (!addedHere.has(other) || await inUse(other) || holders.has(other)) return
+  addedHere.delete(other)
+  const torrent = await getClient().get(other)
   if (torrent && !torrent.destroyed) await new Promise(resolve => torrent.destroy(() => resolve()))
 }
 
 /**
- * The site's scripts went off, and its grants with them: forget what it was
- * refused, so it may ask afresh, and close the torrents opened only for it, so
- * the trackers the reader agreed to for it stop hearing from this tab.
+ * The site's scripts went off, and its grants with them: let go of every
+ * torrent it holds, so the trackers the reader agreed to for it stop hearing
+ * from this tab.
  *
  * @param {string} site
  * @param {(infoHash: string) => boolean|Promise<boolean>} inUse  whether the gate itself still uses a torrent
  */
 export async function forgetSite (site, inUse) {
-  for (const key of [...declined]) if (key.startsWith(`${site} `)) declined.delete(key)
-  const opened = addedFor.get(site)
-  addedFor.delete(site)
-  if (!opened) return
-  for (const other of opened) {
-    const stillWanted = (await inUse(other)) || [...addedFor.values()].some(set => set.has(other))
-    if (!stillWanted) await close(other)
+  for (const [other, sites] of [...holders]) {
+    if (sites.has(site)) await release(site, other, inUse)
   }
 }
 
 /**
  * Scripts were turned off in another tab of this gate: the grants there are
  * gone here too, being in shared storage, but this tab's torrents are its own
- * to close.
+ * to let go of.
  */
 export async function forgetRevoked (inUse) {
-  for (const site of [...addedFor.keys()]) {
+  const sites = new Set([...holders.values()].flatMap(set => [...set]))
+  for (const site of sites) {
     if (!scriptsAllowed(site)) await forgetSite(site, inUse)
   }
 }
@@ -221,7 +200,8 @@ function fileURL (site, other, path, scope) {
 }
 
 /**
- * The trackers a magnet names that a browser can reach: `ws://` and `wss://`.
+ * The trackers a magnet names that this gate can reach: `wss://`, and `ws://`
+ * on a plain-http gate.
  * A browser cannot use HTTP or UDP trackers, so those are not offered at all.
  */
 function trackersIn (magnetURI) {
@@ -233,7 +213,10 @@ function trackersIn (magnetURI) {
     } catch {
       continue
     }
-    if (url.protocol !== 'wss:' && url.protocol !== 'ws:') continue
+    // ws:// only where the gate itself is plain http (a local one): from an
+    // https gate the browser refuses it as mixed content, and asking about a
+    // tracker that will never be called is no consent at all.
+    if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && location.protocol === 'http:')) continue
     if (url.username || url.password || url.href.length > MAX_TRACKER_LENGTH) continue
     if (OWN_TRACKERS.has(url.href)) continue
     if (!urls.includes(url.href)) urls.push(url.href)

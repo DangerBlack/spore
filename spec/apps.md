@@ -65,17 +65,18 @@ no extra code in the app.
      claim;
    - which trackers Spore will announce to: its own, and each `ws(s)://`
      tracker the magnet names, by its whole address (one longer than 200
-     characters, or Spore's own written again, is not offered);
+     characters, or Spore's own written again, is not offered; `ws://` only on
+     a plain-http gate, where it can work);
    - that the peers and those trackers see the reader's IP address, and that
      what is downloaded is shared like any torrent;
    - that the site will be able to read every file in it;
    - how to take it back.
    One question per site is open at a time; a request that would need another
-   meanwhile is refused with a reason saying so. A no is about that torrent,
-   or that tracker: not asked about again in this tab, while the site may still
-   ask for others. **Stop this site asking** turns the site's scripts off,
-   which is the way out of a site that keeps asking. When a site's scripts go
-   off, what it was refused is forgotten too. Every request that carries a
+   meanwhile is refused with a reason saying so. A no is answered and not
+   remembered: asking again asks the reader again, because the reader must
+   never be locked out of something they decide they want after all. **Stop
+   this site asking** turns the site's scripts off, which is the way out of a
+   site that keeps asking. Every request that carries a
    port gets an answer, even one the gate drops (not the viewer's site, a
    relay already replaced): an app left waiting cannot tell a question on
    screen from a request that went nowhere.
@@ -92,8 +93,8 @@ no extra code in the app.
    carrying whatever it wrote into the address, with no question asked. Two
    requests for the same torrent at once share one join, hex or base32. A
    torrent in the client keeps the trackers it was added with, and more cannot
-   be added to a running one; so a torrent the gate joined for an app that
-   nobody answers is closed when the attempt fails. The next request, with
+   be added to a running one; so a torrent nobody answers is closed when the
+   attempt fails, whoever opened it (the address bar too). The next request, with
    trackers agreed to since or the reader's own full magnet, starts afresh.
    While an attempt runs, a later one shares it, trackers and all.
 5. **The answer.** The site gets the infohash, the torrent's name and its file
@@ -137,7 +138,10 @@ Spore link the gate intercepts and opens as a site of its own.
   update (`sp_update`) is a possible later step.
 - Revoked when the reader turns scripts off for `<A>`. Only a site with
   scripts on can ask, so the two go together. There is no separate list to
-  manage yet. The torrents the gate joined only for `<A>` are closed then too,
+  manage yet. A torrent the gate joined for apps is closed when no site holds
+  it through a grant any more, and a grant taken back while its torrent was
+  still joining ends that request with a no. So the torrents joined for `<A>`
+  are closed then too,
   so the trackers agreed to for it stop hearing from this tab, and from every
   other tab of the gate (they hear the change through `storage`). One the gate
   shows, has opened itself, keeps offline or opened for another site stays.
