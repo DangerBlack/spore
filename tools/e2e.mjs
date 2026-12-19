@@ -5106,6 +5106,26 @@ async function checkMusicExample (gateOrigin) {
     check('example-music: "Copy magnet" copies it, or shows it selected to copy',
       /Magnet copied/.test(copied.status) || copied.field === album, JSON.stringify(copied))
 
+    // Right click on an album in the library: a menu that copies its magnet.
+    const menu = await site.evaluate(async () => {
+      document.querySelector('.copy-field')?.remove()
+      document.getElementById('status').textContent = ''
+      const item = document.querySelector('.library-item')
+      const box = item.getBoundingClientRect()
+      item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: box.left + 10, clientY: box.top + 10 }))
+      const shown = !document.getElementById('album-menu').hidden
+      document.getElementById('menu-copy').click()
+      await new Promise(r => setTimeout(r, 300))
+      return {
+        shown,
+        closed: document.getElementById('album-menu').hidden,
+        status: document.getElementById('status').textContent,
+        field: document.querySelector('.copy-field')?.value ?? ''
+      }
+    })
+    check('example-music: right click on an album offers "Copy magnet", which copies it',
+      menu.shown && menu.closed && (/Magnet copied/.test(menu.status) || menu.field === album), JSON.stringify(menu))
+
     // Shuffle: every track once, the first the one picked.
     await site.click('#shuffle')
     const order = await site.evaluate(async () => {

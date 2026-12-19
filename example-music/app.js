@@ -183,7 +183,24 @@ function renderLibrary () {
       text.append(title, sub)
       button.append(text)
       button.addEventListener('click', () => row.album ? showAlbum(row.album) : connect(entry))
-      item.append(button)
+      button.addEventListener('contextmenu', event => {
+        event.preventDefault()
+        openMenu(entry, event.clientX, event.clientY)
+      })
+      const more = document.createElement('button')
+      more.type = 'button'
+      more.className = 'library-more'
+      more.title = 'More'
+      more.setAttribute('aria-label', `More for ${row.label}`)
+      more.setAttribute('aria-haspopup', 'menu')
+      more.textContent = '⋯'
+      more.addEventListener('click', event => {
+        event.stopPropagation()
+        const box = more.getBoundingClientRect()
+        openMenu(entry, box.left, box.bottom + 4)
+      })
+      item.className = 'library-row'
+      item.append(button, more)
       list.append(item)
     }
   }
@@ -351,15 +368,42 @@ async function connect (entry) {
 }
 
 function removeShown () {
-  if (!shownAlbum) return
-  const infoHash = shownAlbum.infoHash
+  if (shownAlbum) removeEntry(shownAlbum.infoHash)
+}
+
+/** Take a torrent, and every album in it, out of the library. */
+function removeEntry (infoHash) {
   library = library.filter(e => e.infoHash !== infoHash)
   saveLibrary()
   opened.delete(infoHash)
-  shownAlbum = null
-  showView('welcome')
+  if (shownAlbum && shownAlbum.infoHash === infoHash) {
+    shownAlbum = null
+    showView('welcome')
+  }
   say('Removed from your library. Spore still remembers it may be read; turn scripts off to forget that.')
   renderLibrary()
+}
+
+/* -------------------------------------------------------------------------- */
+/* The album menu: right click, or the ⋯ beside each album                    */
+/* -------------------------------------------------------------------------- */
+
+let menuEntry = null
+
+function openMenu (entry, x, y) {
+  menuEntry = entry
+  const menu = $('album-menu')
+  menu.hidden = false
+  // Kept inside the window, whichever corner the click was near.
+  const { width, height } = menu.getBoundingClientRect()
+  menu.style.left = `${Math.max(4, Math.min(x, innerWidth - width - 4))}px`
+  menu.style.top = `${Math.max(4, Math.min(y, innerHeight - height - 4))}px`
+  $('menu-copy').focus()
+}
+
+function closeMenu () {
+  $('album-menu').hidden = true
+  menuEntry = null
 }
 
 /* -------------------------------------------------------------------------- */
@@ -466,7 +510,11 @@ async function copyText (text, done) {
 function copyMagnet () {
   if (!shownAlbum) return
   const entry = library.find(e => e.infoHash === shownAlbum.infoHash)
-  copyText(entry ? entry.magnet : shownAlbum.infoHash, 'Magnet copied. Anyone with Spore can add this album.')
+  copyEntryMagnet(entry || { magnet: shownAlbum.infoHash })
+}
+
+function copyEntryMagnet (entry) {
+  copyText(entry.magnet, 'Magnet copied. Anyone with Spore can add this album.')
 }
 
 /** The library as a file, the same shape importLibrary reads. */
@@ -682,6 +730,15 @@ $('import-file').addEventListener('change', async event => {
 })
 $('copy-library').addEventListener('click', () => copyText($('library-json').value, 'Library copied.'))
 $('remove-album').addEventListener('click', removeShown)
+$('menu-copy').addEventListener('click', () => { const entry = menuEntry; closeMenu(); if (entry) copyEntryMagnet(entry) })
+$('menu-remove').addEventListener('click', () => { const entry = menuEntry; closeMenu(); if (entry) removeEntry(entry.infoHash) })
+document.addEventListener('pointerdown', event => {
+  if (!$('album-menu').hidden && !$('album-menu').contains(event.target)) closeMenu()
+})
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && !$('album-menu').hidden) closeMenu() })
+addEventListener('blur', closeMenu)
+addEventListener('resize', closeMenu)
+document.addEventListener('scroll', closeMenu, true)
 $('add-button').addEventListener('click', add)
 $('add-magnet').addEventListener('keydown', event => { if (event.key === 'Enter') add() })
 document.addEventListener('keydown', event => {
