@@ -19,6 +19,8 @@ const Tags = (() => {
   /** And this much when a cover is wanted: covers are big, songs bigger. */
   const COVER_BYTES = 2 * 1024 * 1024
   const MAX_TEXT = 300
+  /** A frame bigger than what was read (a cover, say) is stepped over this many times at most. */
+  const MAX_SKIPS = 4
 
   const FRAMES = {
     TIT2: 'title', TT2: 'title',
@@ -116,8 +118,13 @@ const Tags = (() => {
     if (version < 2 || version > 4) return null
     const flags = head[5]
     const size = syncsafe(head, 6)
-    let body = await bytes(url, 10, 10 + Math.min(size, cover ? COVER_BYTES : TEXT_BYTES) - 1)
-    if (flags & 0x80 && version < 4) body = resync(body)
+    const unsynced = Boolean(flags & 0x80) && version < 4
+    const first = cover ? COVER_BYTES : TEXT_BYTES
+    /** Where `body` starts within the tag, after its 10-byte header. */
+    let offset = 0
+    let body = await bytes(url, 10, 10 + Math.min(size, first) - 1)
+    if (unsynced) body = resync(body)
+    let skips = 0
 
     let at = 0
     if (flags & 0x40 && version > 2) {
@@ -136,7 +143,18 @@ const Tags = (() => {
       const frameFlags = v22 ? 0 : body[at + 9]
       let data = body.subarray(at + header, at + header + length)
       at += header + length
-      if (length === 0 || data.length < length) break // cut off by what was read
+      if (length === 0) break
+      if (data.length < length) {
+        // Cut off by what was read: a big frame, often a cover written before
+        // the text. Step over it and read on from the frame after, unless the
+        // whole tag was unsynchronised (its offsets no longer match the file).
+        const next = offset + at
+        if (unsynced || next >= size || ++skips > MAX_SKIPS) break
+        offset = next
+        body = await bytes(url, 10 + next, 10 + Math.min(size, next + TEXT_BYTES) - 1)
+        at = 0
+        continue
+      }
       if (version === 4 && frameFlags & 0x02) data = resync(data)
       if (version === 4 && frameFlags & 0x0d) continue // compressed or encrypted: not worth it here
 

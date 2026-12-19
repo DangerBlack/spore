@@ -83,11 +83,15 @@ function loadLibrary () {
   }
 }
 
+const NOT_SAVED = 'Your library could not be saved in this browser: it will be gone after a reload.'
+
+/** Store the library; false, and nothing said, when this browser refuses. */
 function saveLibrary () {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(library))
+    return true
   } catch {
-    say('Your library could not be saved in this browser.')
+    return false
   }
 }
 
@@ -335,13 +339,14 @@ async function add () {
       say(`“${torrent.name}” has no music in it that this browser can play.`)
       return
     }
+    let saved = true
     if (!library.some(e => e.infoHash === torrent.infoHash)) {
-      library.push({ infoHash: torrent.infoHash, magnet, name: torrent.name, added: Date.now() })
-      saveLibrary()
+      library.push({ infoHash: torrent.infoHash, magnet: magnetFor(torrent, magnet), name: torrent.name, added: Date.now() })
+      saved = saveLibrary()
     }
     opened.set(torrent.infoHash, albums)
     $('add-magnet').value = ''
-    say(albums.length === 1 ? `Added “${albums[0].title}”.` : `Added ${albums.length} albums.`)
+    say((albums.length === 1 ? `Added “${albums[0].title}”.` : `Added ${albums.length} albums.`) + (saved ? '' : ` ${NOT_SAVED}`))
     showAlbum(albums[0])
     readTags(albums)
   } catch (err) {
@@ -357,7 +362,15 @@ async function connect (entry) {
   try {
     const torrent = await sporeOpen(entry.magnet)
     const albums = albumsIn(torrent)
-    opened.set(entry.infoHash, albums)
+    if (torrent.infoHash !== entry.infoHash) {
+      // The magnet named one torrent and Spore opened another (an imported
+      // magnet can be written to read both ways): file it under what opened.
+      const twin = library.find(e => e.infoHash === torrent.infoHash)
+      library = library.filter(e => e !== entry)
+      if (!twin) library.push({ ...entry, infoHash: torrent.infoHash, magnet: magnetFor(torrent, entry.magnet) })
+      saveLibrary()
+    }
+    opened.set(torrent.infoHash, albums)
     say('')
     if (albums.length) showAlbum(albums[0])
     else renderLibrary()
@@ -494,17 +507,19 @@ async function copyText (text, done) {
     await navigator.clipboard.writeText(text)
     return say(done)
   } catch {}
-  const field = document.createElement('textarea')
+  // Shown apart from the status line, which playing rewrites all the time,
+  // and kept until the listener is done with it.
+  const field = $('copy-field')
   field.value = text
-  field.readOnly = true
-  field.className = 'copy-field'
-  say(field)
+  $('copy-box').hidden = false
   field.focus()
   field.select()
   let copied = false
   try { copied = document.execCommand('copy') } catch {}
-  if (copied) say(done)
-  else $('status').prepend('This browser would not copy it: it is selected below, copy it yourself. ')
+  if (copied) {
+    $('copy-box').hidden = true
+    say(done)
+  }
 }
 
 function copyMagnet () {
@@ -535,17 +550,34 @@ function showLibraryFile () {
 
 /** "magnet:?xt=urn:btih:…" or a bare infohash → lowercase hex, or null. */
 function infoHashOf (magnet) {
-  const text = String(magnet).trim()
-  const bare = /^[0-9a-f]{40}$/i.exec(text)
-  if (bare) return text.toLowerCase()
-  const btih = /[?&]xt=urn:btih:([0-9a-z]+)/i.exec(text)
-  if (!btih) return null
-  const id = btih[1]
+  let text = String(magnet).trim()
+  // A gate link, https://gate/#<magnet or infohash>: what follows the #.
+  const hash = text.indexOf('#')
+  if (!text.startsWith('magnet:') && hash !== -1) {
+    try { text = decodeURIComponent(text.slice(hash + 1)).trim() } catch { return null }
+  }
+  const btih = /^magnet:/i.test(text) ? /[?&]xt=urn:btih:([0-9a-z]+)(?:&|$)/i.exec(text) : null
+  if (/^magnet:/i.test(text) && !btih) return null
+  const id = btih ? btih[1] : text
   if (/^[0-9a-f]{40}$/i.test(id)) return id.toLowerCase()
   if (!/^[a-z2-7]{32}$/i.test(id)) return null
   let bits = ''
   for (const c of id.toUpperCase()) bits += 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')
   return bits.match(/.{4}/g).map(b => parseInt(b, 2).toString(16)).join('')
+}
+
+/**
+ * The magnet to keep for a torrent: its infohash, its name, and the trackers
+ * of the magnet it was added with. Whatever form was typed (a gate link, a
+ * base32 infohash), this one any Spore and this app's import read back.
+ */
+function magnetFor (torrent, typed) {
+  const parts = [`xt=urn:btih:${torrent.infoHash}`, `dn=${encodeURIComponent(torrent.name)}`]
+  const query = /^magnet:\?(.*)$/i.exec(String(typed).trim())
+  for (const pair of query ? query[1].split('&') : []) {
+    if (/^tr=/i.test(pair) && parts.length < 12) parts.push(pair)
+  }
+  return `magnet:?${parts.join('&')}`
 }
 
 /**
@@ -573,8 +605,9 @@ function importLibrary (text) {
     library.push({ infoHash, magnet, name, added: Date.now() })
     added++
   }
-  saveLibrary()
+  const saved = !added || saveLibrary()
   renderLibrary()
+  if (!saved) return say(`${NOT_SAVED} (${added} album${added === 1 ? '' : 's'} imported for now.)`)
   say(`Imported ${added} album${added === 1 ? '' : 's'}` +
     (skipped ? `; ${skipped} had no usable magnet.` : '.') +
     (added ? ' Click one to connect: Spore will ask you first.' : ''))
@@ -588,7 +621,8 @@ function importLibrary (text) {
 const audio = $('audio')
 /** What plays: the album, the order its tracks play in, and where we are in it. */
 let queue = null // { album, order: [track index], at }
-let shuffle = localStorage.getItem(SHUFFLE_KEY) === 'on'
+let shuffle = false
+try { shuffle = localStorage.getItem(SHUFFLE_KEY) === 'on' } catch {}
 
 const current = () => queue && queue.album.tracks[queue.order[queue.at]]
 
@@ -730,6 +764,7 @@ $('import-file').addEventListener('change', async event => {
 })
 $('copy-library').addEventListener('click', () => copyText($('library-json').value, 'Library copied.'))
 $('remove-album').addEventListener('click', removeShown)
+$('copy-done').addEventListener('click', () => { $('copy-box').hidden = true })
 $('menu-copy').addEventListener('click', () => { const entry = menuEntry; closeMenu(); if (entry) copyEntryMagnet(entry) })
 $('menu-remove').addEventListener('click', () => { const entry = menuEntry; closeMenu(); if (entry) removeEntry(entry.infoHash) })
 document.addEventListener('pointerdown', event => {
@@ -742,8 +777,10 @@ document.addEventListener('scroll', closeMenu, true)
 $('add-button').addEventListener('click', add)
 $('add-magnet').addEventListener('keydown', event => { if (event.key === 'Enter') add() })
 document.addEventListener('keydown', event => {
-  if (event.code === 'Space' && !(event.target instanceof HTMLInputElement) &&
-    !(event.target instanceof HTMLButtonElement)) {
+  const target = event.target
+  const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLButtonElement || target.isContentEditable
+  if (event.code === 'Space' && !typing) {
     event.preventDefault()
     toggle()
   }
