@@ -31,6 +31,8 @@ const WEBTORRENT_PREFIX = 'webtorrent/'
 const PORT_TIMEOUT_MS = 5000
 /** How long to wait for a tab to answer with the file before giving up. */
 const PAGE_TIMEOUT_MS = 20000
+/** How long a 404 from one gate tab waits for another tab that holds the file. */
+const NOT_FOUND_GRACE_MS = 1500
 const POLICY_TIMEOUT_MS = 1000
 
 /* -------------------------------------------------------------------------- */
@@ -95,9 +97,12 @@ async function answeringWindows ({ includeUncontrolled }) {
   // Gate tabs only. A site's frame is a window client of this origin too; it
   // runs no gate code, so it never answers and would only be waited for, and
   // one with scripts on could answer in the gate's place.
+  // Told apart by address, not frameType: a gate may itself be framed by a
+  // page, or opened by one, and must still answer.
   if (!CONTENT_MODE) {
+    const sites = new URL('webtorrent/', self.registration.scope).pathname
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled })
-    return windows.filter(client => client.frameType === 'top-level')
+    return windows.filter(client => !new URL(client.url).pathname.startsWith(sites))
   }
   const relay = new URL('relay.html', self.registration.scope).pathname
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
@@ -260,12 +265,15 @@ async function readGranted (site, infoHash) {
 }
 
 /**
- * A grant is for reading another torrent's files, never for showing its pages
- * inside the site that holds it: they would run on that site's origin, under
- * its policy. Kept identical to `showsADocument` in js/isolation.js.
+ * A grant is for reading another torrent's files, never for running them: not
+ * its pages inside the site that holds it, and not its scripts as a worker. On
+ * the shared origin a worker started from another torrent's path counts as that
+ * torrent (askingTorrent goes by the client's URL), so it would read with that
+ * torrent's grants and pass the result back. Kept identical to `runsAsASite` in
+ * js/isolation.js.
  */
-function showsADocument (destination) {
-  return ['document', 'iframe', 'frame', 'object', 'embed'].includes(destination)
+function runsAsASite (destination) {
+  return ['document', 'iframe', 'frame', 'object', 'embed', 'worker', 'sharedworker', 'serviceworker'].includes(destination)
 }
 
 /**
@@ -344,7 +352,7 @@ async function serve (event, torrentPath) {
 
   const asking = CONTENT_MODE ? OWN_INFOHASH : await askingTorrent(event)
   if (asking && asking !== infoHash) {
-    const refused = showsADocument(request.destination) ||
+    const refused = runsAsASite(request.destination) ||
       (!CONTENT_MODE && !(await readGranted(asking, infoHash)))
     if (refused) {
       return new Response('Cross-torrent request refused.', {
@@ -404,8 +412,9 @@ async function requestFromPage (request) {
     // Every gate tab is asked, and each has its own client: a tab that does not
     // hold the torrent answers 404 at once. With a second Spore tab open, that
     // answer used to win the race and the site showed WebTorrent's "404 - Not
-    // Found". So a 404 counts only once every tab has said so; the answers not
-    // used are closed rather than left open.
+    // Found". So a 404 waits for the other tabs, but only NOT_FOUND_GRACE_MS:
+    // a tab frozen in the background never answers, and a file that is truly
+    // missing must not cost PAGE_TIMEOUT_MS. The answers not used are closed.
     let waiting = windows.length
     let notFound = null
     let done = false
@@ -425,8 +434,9 @@ async function requestFromPage (request) {
         waiting--
         if (done) return closePort(port1)
         if (data?.status === 404 && waiting > 0) {
-          if (notFound) closePort(port1)
-          else notFound = answer
+          if (notFound) return closePort(port1)
+          notFound = answer
+          setTimeout(() => finish(notFound), NOT_FOUND_GRACE_MS)
           return
         }
         finish(answer)

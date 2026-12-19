@@ -74,9 +74,14 @@ function saveReads (reads) {
   } catch {}
 }
 
-/** Whether the site `site` may read the files of torrent `other`. */
+/**
+ * Whether the site `site` may read the files of torrent `other`. Only while
+ * its scripts are on: a grant is never worth more than the permission it was
+ * asked under, whatever else cleared that permission.
+ */
 export function readAllowed (site, other) {
   if (!INFOHASH.test(site) || !INFOHASH.test(other)) return false
+  if (!scriptsAllowed(site)) return false
   const granted = loadReads()[site]
   return Array.isArray(granted) && granted.includes(other)
 }

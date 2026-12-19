@@ -205,6 +205,7 @@ async function run () {
   check('the gate boots and the swarm client starts', true)
   if (flag('--only-apps')) {
     await checkApps(origin, '')
+    await checkFramedGate(origin)
     return checkMusicExample(origin)
   }
 
@@ -454,6 +455,7 @@ async function run () {
     reopened === 'Scripts are on for this site.' && prompts.length === 0, reopened)
 
   await checkApps(origin, '')
+  await checkFramedGate(origin)
   await checkMusicExample(origin)
   await checkKeepingOffline(page, infoHash)
   await checkPublishingByDrop(page)
@@ -4576,7 +4578,8 @@ async function checkApps (gateOrigin, label) {
       const { seedTorrent } = await import('/js/swarm.js')
       const albumTorrent = await seedTorrent([
         file([wav.buffer], 'album/01.wav', 'audio/wav'),
-        file(['<h1>a page of the album</h1>'], 'album/page.html', 'text/html')
+        file(['<h1>a page of the album</h1>'], 'album/page.html', 'text/html'),
+        file(["postMessage('ran as the album')"], 'album/w.js', 'text/javascript')
       ], { name: 'album' })
       const playerTorrent = await seedTorrent([
         file([`<h1>player</h1><p id="probe">off</p>
@@ -4660,10 +4663,63 @@ async function checkApps (gateOrigin, label) {
     check(`${label}apps: but cannot frame the album's pages inside itself`,
       /refused|can only ask/.test(framed) && !framed.includes('a page of the album'), framed.slice(0, 80))
 
+    // Nor for running its scripts as a worker, which would count as the album.
+    const worker = await site.evaluate(url => new Promise(resolve => {
+      try {
+        const w = new Worker(url)
+        w.onmessage = ({ data }) => resolve(data)
+        w.onerror = () => resolve('refused')
+      } catch (err) { resolve('refused ' + err.name) }
+      setTimeout(() => resolve('timeout'), 10_000)
+    }), songURL.replace('01.wav', 'w.js'))
+    check(`${label}apps: nor start the album's scripts as a worker`, /^refused/.test(worker), worker)
+
     asked.length = 0
     const again = await ask(site, albumMagnet)
     check(`${label}apps: asking again under a grant does not ask the reader again`,
       again?.ok === true && asked.length === 0, JSON.stringify(again).slice(0, 80))
+
+    // The site's trackers are not the gate's to call: a granted site could
+    // otherwise have Spore connect anywhere, unasked. And two asks at once for
+    // a torrent not yet joined share one join instead of failing the second.
+    const absent = 'd'.repeat(40)
+    asked.length = 0
+    // Not awaited: nobody seeds it. The frame reloads later, ending the wait.
+    ask(site, `magnet:?xt=urn:btih:${absent}&tr=${encodeURIComponent('wss://tracker.invalid/leak')}`).catch(() => {})
+    const announced = await page.waitForFunction(async h => {
+      const { getClient } = await import('/js/swarm.js')
+      const torrent = await getClient().get(h)
+      return torrent && JSON.stringify(torrent.announce ?? [])
+    }, { timeout: 15_000 }, absent).then(h => h.jsonValue(), () => 'never joined')
+    check(`${label}apps: the gate joins through its own trackers, not the site's`,
+      announced !== 'never joined' && !announced.includes('tracker.invalid'), announced)
+    const both = await page.evaluate(async () => {
+      const { openTorrent } = await import('/js/swarm.js')
+      const magnet = `magnet:?xt=urn:btih:${'e'.repeat(40)}`
+      const settled = Promise.all([openTorrent(magnet), openTorrent(magnet)]).then(() => 'joined', e => 'failed: ' + e.message)
+      return Promise.race([settled, new Promise(resolve => setTimeout(() => resolve('both still joining'), 3000))])
+    })
+    check(`${label}apps: two opens of one torrent at once share the join`, both === 'both still joining', both)
+
+    // A grant is worth no more than the scripts permission it was asked under,
+    // whatever cleared that permission (Diagnostics' reset, say).
+    const scriptsSet = await page.evaluate(() => localStorage.getItem('spore.scripts-allowed'))
+    await page.evaluate(() => localStorage.removeItem('spore.scripts-allowed'))
+    const withoutScripts = await status(site, songURL)
+    await page.evaluate(v => localStorage.setItem('spore.scripts-allowed', v), scriptsSet)
+    check(`${label}apps: a grant does not outlive the site's scripts permission`, withoutScripts === 403, String(withoutScripts))
+
+    // A window of this origin that is no gate never answers the worker. A file
+    // that is truly missing must not wait the full timeout for it.
+    const other = await context.newPage()
+    await other.goto(gateOrigin + '/README.md', { waitUntil: 'load' })
+    await page.bringToFront()
+    const started = Date.now()
+    const missing = await status(site, new URL('nothing-here.css', site.url()).href)
+    const took = Date.now() - started
+    await other.close()
+    check(`${label}apps: a missing file is a quick 404, with a tab that never answers open`,
+      missing === 404 && took < 8000, `${missing} in ${took} ms`)
 
     // Only the viewer's site is heard. Asked for the album it holds a grant
     // for, so a request that got through would be answered at once. With
@@ -4702,12 +4758,52 @@ async function checkApps (gateOrigin, label) {
     // Said no to once, a site is not asked again in this tab.
     asked.length = 0
     refuseNext = true
-    const other = `magnet:?xt=urn:btih:${'c'.repeat(40)}`
-    const no = await ask(site, other)
-    const noAgain = await ask(site, other)
+    const refusedMagnet = `magnet:?xt=urn:btih:${'c'.repeat(40)}`
+    const no = await ask(site, refusedMagnet)
+    const noAgain = await ask(site, refusedMagnet)
     check(`${label}apps: a refusal is answered, and the site is not asked again`,
       no?.ok === false && noAgain?.ok === false && asked.length === 1,
       `${JSON.stringify(no)} ${JSON.stringify(noAgain)} asked ${asked.length}`)
+  } finally {
+    await context.close()
+  }
+}
+
+/**
+ * A gate that is not a tab of its own — framed by a page of its origin, or
+ * opened by one — still answers its worker. Site frames are left out by their
+ * address, not by being frames.
+ */
+async function checkFramedGate (gateOrigin) {
+  const context = await browser.createBrowserContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(gateOrigin + '/README.md', { waitUntil: 'load' })
+    await page.evaluate(() => {
+      const frame = document.createElement('iframe')
+      frame.style.cssText = 'width: 900px; height: 600px'
+      frame.src = '/'
+      document.body.append(frame)
+    })
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    const frame = page.frames().find(f => f !== page.mainFrame())
+    await frame.waitForFunction(() => document.getElementById('status')?.textContent === 'Nothing open', { timeout: 30_000 })
+    const shown = await frame.evaluate(async () => {
+      const { seedTorrent } = await import('/js/swarm.js')
+      const f = new File(['<h1>framed gate</h1>'], 'index.html', { type: 'text/html' })
+      f.fullPath = 'framed/index.html'
+      const g = new File(['p {}'], 'a.css', { type: 'text/css' })
+      g.fullPath = 'framed/a.css'
+      const torrent = await seedTorrent([f, g], { name: 'framed' })
+      location.hash = torrent.infoHash
+      for (let i = 0; i < 60; i++) {
+        await new Promise(resolve => setTimeout(resolve, 500))
+        const text = document.getElementById('viewer')?.contentDocument?.querySelector('h1')?.textContent
+        if (text) return text
+      }
+      return document.getElementById('status').textContent
+    })
+    check('a gate framed by a page of its origin still shows sites', shown === 'framed gate', shown)
   } finally {
     await context.close()
   }

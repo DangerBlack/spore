@@ -15,7 +15,7 @@
 
 import { TORRENT_PATH } from './config.js'
 import { contentOrigin, encodePath, isolation } from './isolation.js'
-import { InvalidSiteRef, parseSiteRef } from './magnet.js'
+import { InvalidSiteRef, magnetFor, parseSiteRef } from './magnet.js'
 import { allowRead, readAllowed, scriptsAllowed } from './policy.js'
 import { SiteNotFound, openTorrent } from './swarm.js'
 
@@ -63,9 +63,13 @@ export async function answerOpen ({ site, siteName, magnet, port, scope }) {
     allowRead(site, other)
   }
 
+  // Joined through the gate's own trackers, never the site's: a `tr=` or `ws=`
+  // in the site's magnet would have Spore connect wherever the site likes, with
+  // the reader's IP and whatever the site wrote into the address, and on later
+  // requests the reader is not even asked.
   let torrent
   try {
-    torrent = await openTorrent(parsed.magnetURI)
+    torrent = await openTorrent(magnetFor(other))
   } catch (err) {
     return no(err instanceof SiteNotFound ? 'No peer answered for that torrent.' : `It could not be opened: ${err.message}`)
   }
@@ -116,8 +120,9 @@ function question (siteName, other, claimed) {
 It asks to read:
 ${what}
 
-Spore will join that torrent's swarm. Its peers and its trackers see your IP
-address, and what you download is shared on, as with any torrent.
+Spore will join that torrent's swarm, through Spore's own trackers. Its peers
+and those trackers see your IP address, and what you download is shared on, as
+with any torrent.
 
 The site will be able to read every file in it. To take this back, turn the
 site's scripts off.`
