@@ -440,12 +440,24 @@ function noteKept (infoHash, kept) {
  */
 async function setKept (entry, keep) {
   try {
-    if (keep && !opened.has(entry.infoHash)) {
+    // Both need the album open, and readable: a grant taken back since it was
+    // kept (scripts off and on) is asked for again by opening it.
+    if (!opened.has(entry.infoHash)) {
       await connect(entry)
       if (!opened.has(entry.infoHash)) return // connect said why
     }
     say(keep ? 'Asking Spore to keep it on this device…' : 'Asking Spore to forget it…')
     const answer = await sporeAsk(keep ? 'app/keep' : 'app/forget', entry.magnet)
+    if (!keep) {
+      // Spore closes a forgotten album, which was playing from this device:
+      // the next play opens it again, from the swarm.
+      if (queue && queue.album.infoHash === answer.infoHash) audio.pause()
+      opened.delete(answer.infoHash)
+      if (shownAlbum && shownAlbum.infoHash === answer.infoHash) {
+        shownAlbum = null
+        showView('welcome')
+      }
+    }
     noteKept(answer.infoHash, answer.kept)
     say(answer.kept
       ? 'Kept on this device: it plays with nobody seeding it, and Spore seeds it whenever it runs.'

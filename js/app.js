@@ -12,7 +12,7 @@ import './polyfills.js'
 import { TORRENT_PATH, WHOLE_SITE_BYTES } from './config.js'
 import { collectDiagnostics, resetBrowserState } from './diagnostics.js'
 import { openDatabase, usage } from './idb.js'
-import { KEEP_WARNING, forget, isKept, keep, keptSites, restoreAll, restoreOne, whyNotKeep } from './keep.js'
+import { KEEP_WARNING, forget, isKept, keep, keptSites, readsFromDisk, restoreAll, restoreOne, whyNotKeep } from './keep.js'
 import { InvalidSiteRef, base32ToHex, decodeFragment, magnetFor, parseSiteRef, webSeedHosts, withPage } from './magnet.js'
 import { scriptsAllowed, servePolicyQueries, setScriptsAllowed } from './policy.js'
 import {
@@ -193,6 +193,9 @@ let cannotRun = null
  * keep that too, and the first one finishing must not clear the second.
  */
 const keeping = new Set()
+
+/** Sites keeping a torrent for themselves (app/keep): their status bar shows that progress. */
+const keepingFor = new Map() // site → how many keeps
 /**
  * Settles when starting up has finished, whichever way it went. Routing and
  * publishing wait for it: a magnet pasted while the worker was still being
@@ -687,23 +690,42 @@ function answerApp (action, { site, magnet, port, scope }) {
  * progress in the status bar, the same Kept list, as from the address bar.
  */
 const appKeeper = {
+  size: torrent => formatBytes(torrent.length),
+  /** The name a kept torrent was kept under, for the question that would delete it. */
+  async keptName (infoHash) {
+    try {
+      return (await keptSites()).find(site => site.infoHash === infoHash)?.name ?? null
+    } catch {
+      return null
+    }
+  },
   async whyNot (torrent) {
     const refusal = await whyNotKeep(torrent)
     return refusal && keepRefusalText(torrent, refusal)
   },
   async keep (torrent, site) {
     keeping.add(torrent)
+    keepingFor.set(site, (keepingFor.get(site) ?? 0) + 1)
     try {
       await keep(torrent, (done, total, phase) => {
         if (current?.torrent.infoHash !== site) return
-        ui.progress.textContent = `${phase === 'fetching' ? 'fetching to keep' : 'keeping'} ${Math.round((done / total) * 100)}%`
+        ui.progress.textContent = `${phase === 'fetching' ? 'fetching to keep' : 'keeping'} ${Math.floor((done / total) * 100)}%`
       })
     } finally {
       keeping.delete(torrent)
+      const left = keepingFor.get(site) - 1
+      if (left > 0) keepingFor.set(site, left)
+      else keepingFor.delete(site)
       await refreshKeptList()
     }
   },
   async forget (infoHash) {
+    // A kept torrent restored at start reads its pieces from the storage this
+    // deletes: closed first, unless it is the site on screen, so nothing goes
+    // on reading pieces that are gone. Whoever wants it opens it again. One
+    // held in memory (kept in this visit, or published here) is left alone.
+    const open = await getClient().get(infoHash)
+    if (open && readsFromDisk(open) && current?.torrent !== open) await new Promise(resolve => open.destroy(() => resolve()))
     await forget(infoHash)
     await refreshKeptList()
     if (current?.torrent.infoHash === infoHash) ui.keep.checked = false
@@ -800,7 +822,7 @@ const gateJoining = new Set()
  */
 function gateUses (infoHash) {
   return current?.torrent.infoHash === infoHash || gateOpened.has(infoHash) || gateJoining.has(infoHash) ||
-    keptHashes.has(infoHash)
+    keptHashes.has(infoHash) || [...keeping].some(torrent => torrent.infoHash === infoHash)
 }
 
 /** How the reader knows a site, for a question about it. */
@@ -2167,7 +2189,7 @@ async function onKeepToggle () {
   try {
     await keep(torrent, (done, total, phase) => {
       if (!onScreen()) return
-      ui.progress.textContent = `${phase === 'fetching' ? 'fetching to keep' : 'keeping'} ${Math.round((done / total) * 100)}%`
+      ui.progress.textContent = `${phase === 'fetching' ? 'fetching to keep' : 'keeping'} ${Math.floor((done / total) * 100)}%`
     })
     await refreshKeptList()
   } catch (err) {
@@ -3181,7 +3203,7 @@ function watchStats (torrent) {
     ui.peers.textContent = `${torrent.numPeers} peer${torrent.numPeers === 1 ? '' : 's'}`
     // While it is being kept, keeping reports its own progress; this used to
     // overwrite it every second, and the two alternated.
-    if (keeping.has(torrent)) return
+    if (keeping.has(torrent) || keepingFor.has(torrent.infoHash)) return
     // A large site is fetched only as it is read, so a percentage would sit at
     // 3% looking stuck; it says what it is doing instead.
     ui.progress.textContent = torrent.done
