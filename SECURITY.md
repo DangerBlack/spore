@@ -374,7 +374,8 @@ published apart from it, say. The design, and what it leaves out, is in
   What is kept is the reader's: it stays when the site's grants go, and is
   forgotten from the gate's Kept list. It goes on announcing to the trackers
   the reader let the site use for it, at every start, so the question names
-  each of them.
+  each of them. A site reading a torrent can tell whether it is kept here,
+  whoever kept it.
 - The worker (shared origin) or the gate's `relayRequest` (isolation on)
   checks the grant on every request. It refuses another torrent's file when it
   would run: shown as a page (`document`, `iframe`, `frame`, `object`,

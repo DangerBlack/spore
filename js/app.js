@@ -42,7 +42,7 @@ import { watchForUpdates } from './updates.js'
 import {
   author, forgetAuthor, knownSeq, petname, rememberAuthor, rememberVersion, setPetname
 } from './authors.js'
-import { answerKeep, answerOpen, forgetRevoked, forgetSite } from './apps.js'
+import { answerKeep, answerOpen, forgetRevoked, forgetSite, releaseUnheld } from './apps.js'
 import { Viewer, isSporeLink, linkLeaving, listenLast, probeSandbox, relayReport, sandboxWorks } from './viewer.js'
 
 const el = id => document.getElementById(id)
@@ -2268,6 +2268,9 @@ async function refreshKeptList () {
   }
 
   keptHashes = new Set(sites.map(site => site.infoHash))
+  // Forgotten from anywhere: a torrent joined for a site, held open only
+  // because it was kept, is closed now if no site holds it.
+  releaseUnheld(gateUses).catch(() => {})
   ui.kept.hidden = sites.length === 0
   ui.keptList.replaceChildren(...sites.map(renderKeptSite))
   if (!ui.welcome.hidden) showSeedingCount()

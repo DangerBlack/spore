@@ -182,7 +182,13 @@ It is the gate's own **Keep offline**, asked for by a site:
   whose pieces it deletes.
 - The same limits as keeping from the address bar (memory, space) are an
   `{ ok: false, reason }` before the question.
-- `app/open` answers `kept` too, so an app can show what is kept.
+- `app/open` answers `kept` too, so an app can show what is kept. A site
+  learns this only for a torrent it may read, but for that one it learns it
+  whoever kept it, the reader from the address bar included: what is stored
+  here is no secret from a site already reading it.
+- A keep gives up when no new piece has come for `KEEP_STALL_MS` (three
+  minutes): a swarm whose last seeder left would otherwise hold the torrent,
+  and every keep or forget of it, for as long as the tab is open.
 
 ## Why this is safe enough, and where it is not
 

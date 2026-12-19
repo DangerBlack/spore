@@ -16,7 +16,7 @@
  * refuse, and they may change their mind.
  */
 
-import { KEEP_IN_MEMORY_BYTES } from './config.js'
+import { KEEP_IN_MEMORY_BYTES, KEEP_STALL_MS } from './config.js'
 import { IdbChunkStore, deleteSite, getSite, listSites, putChunks, putSite, requestPersistence, usage } from './idb.js'
 
 /** Pieces per IndexedDB transaction: enough to be quick, small enough to not stall. */
@@ -153,9 +153,11 @@ export async function whyNotKeep (torrent) {
  *
  * Exported for the check that proves that, with a stand-in torrent.
  */
-export function fetchWhole (torrent, onProgress = () => {}) {
+export function fetchWhole (torrent, onProgress = () => {}, { stallMs = KEEP_STALL_MS } = {}) {
   return new Promise((resolve, reject) => {
     let timer = null
+    let lastHave = -1
+    let lastChange = Date.now()
     const finish = err => {
       clearInterval(timer)
       torrent.removeListener('ready', start)
@@ -177,7 +179,14 @@ export function fetchWhole (torrent, onProgress = () => {}) {
         let have = 0
         for (let i = 0; i < total; i++) if (torrent.bitfield?.get(i)) have++
         onProgress(have, total, 'fetching')
-        if (total > 0 && have === total) finish()
+        if (total > 0 && have === total) return finish()
+        if (have !== lastHave) {
+          lastHave = have
+          lastChange = Date.now()
+        } else if (Date.now() - lastChange > stallMs) {
+          const minutes = Math.round(stallMs / 60_000) || 1
+          finish(new Error(`no peer sent the rest of it for ${minutes} minute${minutes === 1 ? '' : 's'} (${have} of ${total} pieces are here)`))
+        }
       }
       timer = setInterval(tick, 500)
       torrent.select(0, total - 1)

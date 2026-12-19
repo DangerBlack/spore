@@ -287,6 +287,20 @@ async function release (site, other, inUse) {
 }
 
 /**
+ * Close every torrent this module added that no site holds and the gate no
+ * longer uses. Run when what the gate uses shrinks (a kept torrent forgotten,
+ * from anywhere): one left open only because it was kept would otherwise go
+ * on announcing for the rest of the visit.
+ *
+ * @param {(infoHash: string) => boolean} inUse
+ */
+export async function releaseUnheld (inUse) {
+  for (const other of [...addedHere.keys()]) {
+    if (!holders.has(other)) await release(null, other, inUse)
+  }
+}
+
+/**
  * The site's scripts went off, and its grants with them: let go of every
  * torrent it holds, so the trackers the reader agreed to for it stop hearing
  * from this tab.
@@ -408,7 +422,7 @@ function keepQuestion (siteName, other, torrent, size, trackers) {
         (torrent.done ? '' : ' This downloads all of it first.'),
       'Spore normally writes nothing to disk. Its contents will be stored here, where anyone who can use this browser profile can see them.',
       'You will seed it every time you open Spore, not only while you use this site. That tells trackers and other peers, again and again over time, that this device holds it. You are also hosting whatever is in it.',
-      ...(trackers.length ? ['At every start Spore will announce it to its own trackers and to these, which you let this site use for it:'] : [])
+      ...(trackers.length ? ['At every start Spore will announce it to its own trackers and to these, which this torrent was opened with:'] : [])
     ],
     trackers,
     after: [
