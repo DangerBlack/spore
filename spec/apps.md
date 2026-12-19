@@ -44,7 +44,9 @@ no extra code in the app.
 1. **Who is asking.** Only the viewer's own frame is listened to.
    - On the shared origin the asking site is the torrent whose
      `/webtorrent/<A>/` path the frame's document is at, which the gate reads
-     from the frame itself.
+     from the frame itself, and which must also be the site the gate is
+     showing: a scripted site can rewrite its own address with
+     `history.replaceState`, and must not pass for another.
    - With isolation on, the message goes to the relay first (the site's
      `parent`). The relay forwards it with the site's port, as it forwards
      the worker's requests. The gate takes `<A>` from the relay's **origin**,
@@ -89,9 +91,11 @@ no extra code in the app.
    this a granted site could have the gate connect to any host it named,
    carrying whatever it wrote into the address, with no question asked. Two
    requests for the same torrent at once share one join, hex or base32. A
-   torrent in the client keeps the trackers it was added with, so one the gate
-   joined for an app that never got its metadata is joined again from scratch
-   when trackers have been agreed to since.
+   torrent in the client keeps the trackers it was added with, and more cannot
+   be added to a running one; so a torrent the gate joined for an app that
+   nobody answers is closed when the attempt fails. The next request, with
+   trackers agreed to since or the reader's own full magnet, starts afresh.
+   While an attempt runs, a later one shares it, trackers and all.
 5. **The answer.** The site gets the infohash, the torrent's name and its file
    list. Each file has a `url` the site can use as it is. The list is capped
    at 5000 entries, with `truncated: true` beyond that: enough for an album
@@ -134,8 +138,11 @@ Spore link the gate intercepts and opens as a site of its own.
 - Revoked when the reader turns scripts off for `<A>`. Only a site with
   scripts on can ask, so the two go together. There is no separate list to
   manage yet. The torrents the gate joined only for `<A>` are closed then too,
-  so the trackers agreed to for it stop hearing from this tab; one the gate
-  still shows, keeps offline or opened for another site stays.
+  so the trackers agreed to for it stop hearing from this tab, and from every
+  other tab of the gate (they hear the change through `storage`). One the gate
+  shows, has opened itself, keeps offline or opened for another site stays.
+  **Stop this site asking** stops the site that asked, even if the reader has
+  moved to another site under the question.
 - Honoured only while `<A>`'s scripts are on, whatever turned them off. A grant
   left behind (Diagnostics' reset clears both lists, but storage can be edited)
   is worth nothing on its own.

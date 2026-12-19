@@ -55,8 +55,10 @@ const OWN_TRACKERS = new Set(DEFAULT_TRACKERS.map(t => { try { return new URL(t)
  * @param {(question: object) => Promise<'allow'|'deny'|'stop'>} request.ask
  *   shows the reader the gate's own question, outside the frame, without
  *   blocking the gate: the worker must still be answered while it is open.
+ * @param {(infoHash: string) => boolean|Promise<boolean>} request.inUse
+ *   whether the gate itself uses a torrent, which is then never closed here
  */
-export async function answerOpen ({ site, siteName, magnet, port, scope, ask }) {
+export async function answerOpen ({ site, siteName, magnet, port, scope, ask, inUse }) {
   const reply = answer => { try { port.postMessage(answer) } catch {} }
   const no = reason => reply({ ok: false, reason })
 
@@ -93,9 +95,10 @@ export async function answerOpen ({ site, siteName, magnet, port, scope, ask }) 
     reply({ pending: true })
     let answer
     try {
-      answer = await ask(granted
-        ? trackerQuestion(siteName, other, fresh)
-        : question(siteName, other, nameIn(parsed.magnetURI), offered))
+      answer = await ask({
+        site,
+        ...(granted ? trackerQuestion(siteName, other, fresh) : question(siteName, other, nameIn(parsed.magnetURI), offered))
+      })
     } finally {
       asking.delete(site)
     }
@@ -126,7 +129,7 @@ export async function answerOpen ({ site, siteName, magnet, port, scope, ask }) 
 
   let torrent
   try {
-    torrent = await join(site, other, magnetURI, agreed)
+    torrent = await join(site, other, magnetURI, inUse)
   } catch (err) {
     return no(err instanceof SiteNotFound ? 'No peer answered for that torrent.' : `It could not be opened: ${err.message}`)
   }
@@ -145,24 +148,37 @@ export async function answerOpen ({ site, siteName, magnet, port, scope, ask }) 
 }
 
 /**
- * Open `other` for `site`. A torrent this module added earlier that never got
- * its metadata (nobody answered) is joined again from scratch when trackers
- * were agreed to since: a torrent already in the client keeps the trackers it
- * was added with, so the new ones would otherwise never be called.
+ * Open `other` for `site`.
+ *
+ * A torrent keeps the trackers it was added with, and Spore cannot add more to
+ * a running one. So one this module added that nobody answered is closed when
+ * the attempt fails, not left in the client: the next request, perhaps with
+ * trackers agreed to since, or the reader pasting the full magnet, starts
+ * afresh. While an attempt is still running, a later one shares it, trackers
+ * and all, until it ends.
  */
-async function join (site, other, magnetURI, agreed) {
-  const before = await getClient().get(other)
-  const ours = [...addedFor.values()].some(set => set.has(other))
-  if (before && ours && !before.ready && agreed.some(url => !(before.announce ?? []).includes(url))) {
-    await new Promise(resolve => before.destroy(resolve))
-  }
+async function join (site, other, magnetURI, inUse) {
   // Recorded before the wait, not after: a torrent nobody answers is still in
   // the client, announcing, and is ours to close.
-  if (!(await getClient().get(other))) {
+  const added = !(await getClient().get(other))
+  if (added) {
     if (!addedFor.has(site)) addedFor.set(site, new Set())
     addedFor.get(site).add(other)
   }
-  return openTorrent(magnetURI)
+  try {
+    return await openTorrent(magnetURI)
+  } catch (err) {
+    if (added && !(await inUse(other))) {
+      for (const set of addedFor.values()) set.delete(other)
+      await close(other)
+    }
+    throw err
+  }
+}
+
+async function close (infoHash) {
+  const torrent = await getClient().get(infoHash)
+  if (torrent && !torrent.destroyed) await new Promise(resolve => torrent.destroy(() => resolve()))
 }
 
 /**
@@ -178,12 +194,20 @@ export async function forgetSite (site, inUse) {
   const opened = addedFor.get(site)
   addedFor.delete(site)
   if (!opened) return
-  const client = getClient()
   for (const other of opened) {
     const stillWanted = (await inUse(other)) || [...addedFor.values()].some(set => set.has(other))
-    if (stillWanted) continue
-    const torrent = await client.get(other)
-    if (torrent) await new Promise(resolve => torrent.destroy(resolve))
+    if (!stillWanted) await close(other)
+  }
+}
+
+/**
+ * Scripts were turned off in another tab of this gate: the grants there are
+ * gone here too, being in shared storage, but this tab's torrents are its own
+ * to close.
+ */
+export async function forgetRevoked (inUse) {
+  for (const site of [...addedFor.keys()]) {
+    if (!scriptsAllowed(site)) await forgetSite(site, inUse)
   }
 }
 
