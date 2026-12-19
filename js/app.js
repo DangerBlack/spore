@@ -42,7 +42,7 @@ import { watchForUpdates } from './updates.js'
 import {
   author, forgetAuthor, knownSeq, petname, rememberAuthor, rememberVersion, setPetname
 } from './authors.js'
-import { answerOpen } from './apps.js'
+import { answerOpen, forgetSite } from './apps.js'
 import { Viewer, isSporeLink, linkLeaving, listenLast, probeSandbox, relayReport, sandboxWorks } from './viewer.js'
 
 const el = id => document.getElementById(id)
@@ -70,6 +70,14 @@ const ui = {
   shareNote: el('share-note'),
   shareOpen: el('share-open'),
   linkDialog: el('link-dialog'),
+  appDialog: el('app-dialog'),
+  appTitle: el('app-title'),
+  appBody: el('app-body'),
+  appTrackers: el('app-trackers'),
+  appAfter: el('app-after'),
+  appAllow: el('app-allow'),
+  appDeny: el('app-deny'),
+  appStop: el('app-stop'),
   linkTitle: el('link-title'),
   linkWhat: el('link-what'),
   linkURL: el('link-url'),
@@ -255,6 +263,11 @@ async function boot () {
   ui.authorForget.addEventListener('click', onForgetAuthor)
   ui.shareOpen.addEventListener('click', onShare)
   ui.linkStay.addEventListener('click', () => ui.linkDialog.close())
+  ui.appAllow.addEventListener('click', () => answerQuestion('allow'))
+  ui.appDeny.addEventListener('click', () => answerQuestion('deny'))
+  ui.appStop.addEventListener('click', () => answerQuestion('stop'))
+  // Escape, or anything else that closes it, is a no.
+  ui.appDialog.addEventListener('cancel', event => { event.preventDefault(); answerQuestion('deny') })
   // The link opens its tab on its own; the dialog only has to get out of the way.
   ui.linkLeave.addEventListener('click', () => ui.linkDialog.close())
   ui.saveTorrent.addEventListener('click', onSaveTorrent)
@@ -313,8 +326,9 @@ async function boot () {
           typeof report.href === 'string') offerLink(report.href)
       },
       onOpen: (infoHash, ask, port) => {
-        if (ask?.relay !== ui.viewer.frame.src) return
-        answerOpen({ site: infoHash, siteName: nameOf(infoHash), magnet: ask.magnet, port, scope: registration.scope })
+        // A late relay, already replaced: told so rather than left waiting.
+        if (ask?.relay !== ui.viewer.frame.src) return refuseOpen(port, 'That page is no longer the one shown.')
+        answerOpen({ site: infoHash, siteName: nameOf(infoHash), magnet: ask.magnet, port, scope: registration.scope, ask: askReader })
       }
     })
     if (!isolation) answerSitesOnThisOrigin(registration.scope)
@@ -627,14 +641,75 @@ function answerSitesOnThisOrigin (scope) {
     if (event.data?.spore !== 'app/open') return
     const frame = ui.viewer.frame.contentWindow
     const [port] = event.ports
-    if (!frame || event.source !== frame || event.origin !== location.origin || !port) return
+    if (!port) return
+    // Whoever it was, it is answered: an app left waiting cannot tell a
+    // question on screen from a request that was dropped.
+    const refuse = () => refuseOpen(port, 'Only the site Spore is showing can ask.')
+    if (!frame || event.source !== frame || event.origin !== location.origin) return refuse()
     let path = ''
-    try { path = frame.location.pathname } catch { return }
-    if (!path.startsWith(base)) return
+    try { path = frame.location.pathname } catch { return refuse() }
+    if (!path.startsWith(base)) return refuse()
     const site = path.slice(base.length).split('/')[0]
-    if (!/^[0-9a-f]{40}$/.test(site)) return
-    answerOpen({ site, siteName: nameOf(site), magnet: event.data.magnet, port, scope })
+    if (!/^[0-9a-f]{40}$/.test(site)) return refuse()
+    answerOpen({ site, siteName: nameOf(site), magnet: event.data.magnet, port, scope, ask: askReader })
   })
+}
+
+function refuseOpen (port, reason) {
+  try { port.postMessage({ ok: false, reason }) } catch {}
+}
+
+/**
+ * Put a site's question to the reader in the gate's own dialog, one at a time.
+ * Resolves 'allow', 'deny' (No, or the dialog closed) or 'stop', which turns
+ * the site's scripts off: the way out of a site that keeps asking.
+ */
+const questions = []
+function askReader (question) {
+  return new Promise(resolve => {
+    questions.push({ question, resolve })
+    if (questions.length === 1) showQuestion()
+  })
+}
+
+function showQuestion () {
+  const next = questions[0]
+  if (!next) return
+  const { question } = next
+  ui.appTitle.textContent = question.title
+  ui.appBody.replaceChildren(...question.paragraphs.map(text => {
+    const p = document.createElement('p')
+    p.textContent = text
+    return p
+  }))
+  ui.appTrackers.replaceChildren(...question.trackers.map(url => {
+    const item = document.createElement('li')
+    const code = document.createElement('code')
+    code.textContent = url
+    item.append(code)
+    return item
+  }))
+  ui.appTrackers.hidden = question.trackers.length === 0
+  ui.appAfter.replaceChildren(...question.after.map(text => {
+    const p = document.createElement('p')
+    p.textContent = text
+    return p
+  }))
+  ui.appAllow.textContent = question.allow
+  ui.appDialog.showModal()
+  ui.appDeny.focus()
+}
+
+function answerQuestion (answer) {
+  const next = questions.shift()
+  if (ui.appDialog.open) ui.appDialog.close()
+  if (!next) return
+  next.resolve(answer)
+  if (answer === 'stop' && current && ui.scripts.checked) {
+    ui.scripts.checked = false
+    onScriptsToggle()
+  }
+  showQuestion()
 }
 
 /** How the reader knows a site, for a question about it. */
@@ -1937,6 +2012,12 @@ async function onScriptsToggle () {
   }
 
   setScriptsAllowed(torrent.infoHash, ui.scripts.checked)
+  // Its grants went with its scripts: the torrents opened only for it close,
+  // and what it was refused may be asked again.
+  if (!ui.scripts.checked) {
+    forgetSite(torrent.infoHash, async other =>
+      current?.torrent.infoHash === other || await isKept(other)).catch(() => {})
+  }
 
   // The page on screen, reloaded under the new policy — not the home page,
   // which would also move the address and Share back to it.

@@ -4548,12 +4548,9 @@ async function checkApps (gateOrigin, label) {
   // worker too, without the player's torrent.
   const context = await browser.createBrowserContext()
   const page = await context.newPage()
-  const asked = []
-  let refuseNext = false
-  page.on('dialog', async dialog => {
-    asked.push(dialog.message())
-    if (refuseNext) { refuseNext = false; await dialog.dismiss() } else await dialog.accept()
-  })
+  page.on('dialog', dialog => dialog.accept()) // the scripts warning
+  const questions = answerQuestions(page)
+  const asked = questions.asked
   try {
     await page.goto(gateOrigin + '/', { waitUntil: 'load' })
     await page.waitForFunction(
@@ -4591,9 +4588,14 @@ async function checkApps (gateOrigin, label) {
     })
 
     // What the player runs, in the frame, to ask its parent.
+    // The answer, with how many "pending" notes came before it.
     const ask = (frame, magnet) => frame.evaluate(magnet => new Promise(resolve => {
       const { port1, port2 } = new MessageChannel()
-      port1.onmessage = ({ data }) => resolve(data)
+      let pending = 0
+      port1.onmessage = ({ data }) => {
+        if (data?.pending) { pending++; return }
+        resolve(data && typeof data === 'object' ? { ...data, pending } : data)
+      }
       parent.postMessage({ spore: 'app/open', magnet }, '*', [port2])
       setTimeout(() => resolve('no answer'), 15_000)
     }), magnet)
@@ -4635,6 +4637,9 @@ async function checkApps (gateOrigin, label) {
       granted?.ok === true && granted.infoHash === album && song?.url === songURL, JSON.stringify(granted).slice(0, 200))
     check(`${label}apps: the reader is asked, and told the swarm sees their IP`,
       asked.length === 1 && /IP\s+address/.test(asked[0]) && asked[0].includes(album), asked[0]?.split('\n')[0])
+    check(`${label}apps: the app hears at once that the reader is being asked`, granted?.pending === 1, String(granted?.pending))
+    check(`${label}apps: Spore's own trackers are not offered as the magnet's`,
+      !tracker || !asked[0].includes(trackerURL), asked[0])
 
     check(`${label}apps: the player reads the album's file once granted`,
       await status(site, songURL) === 200)
@@ -4679,6 +4684,22 @@ async function checkApps (gateOrigin, label) {
     check(`${label}apps: asking again under a grant does not ask the reader again`,
       again?.ok === true && asked.length === 0, JSON.stringify(again).slice(0, 80))
 
+    // A question on screen does not stop the gate: the granted album still
+    // reads. And a second question from the same site waits its turn.
+    questions.hold = true
+    asked.length = 0
+    const first = ask(site, `magnet:?xt=urn:btih:${'ab'.repeat(20)}`).catch(e => 'ERR ' + e.message)
+    await page.waitForFunction(() => document.getElementById('app-dialog').open, { timeout: 10_000 }).catch(() => {})
+    const readWhileAsking = await status(site, songURL, { Range: 'bytes=0-99' })
+    const second = await ask(site, `magnet:?xt=urn:btih:${'cd'.repeat(20)}`)
+    questions.answers.push('deny')
+    questions.hold = false
+    const firstAnswer = await first
+    check(`${label}apps: while the reader is asked, the site's granted reads go on`, readWhileAsking === 206, String(readWhileAsking))
+    check(`${label}apps: one question at a time per site; the next is told to wait`,
+      second?.ok === false && /already asking/.test(second.reason) && firstAnswer?.ok === false && asked.length === 1,
+      `${JSON.stringify(second)} / ${JSON.stringify(firstAnswer)}`)
+
     // The same album by a base32 infohash, as archive.org writes its magnets.
     let bits = ''
     for (const byte of Buffer.from(album, 'hex')) bits += byte.toString(2).padStart(8, '0')
@@ -4706,12 +4727,34 @@ async function checkApps (gateOrigin, label) {
       `asked ${asked.length}; ${announced}`)
 
     asked.length = 0
-    refuseNext = true
+    questions.answers.push('deny')
     const newTracker = await ask(site, `${albumMagnet}&tr=${encodeURIComponent('wss://other.invalid/')}`)
     const declinedAgain = await ask(site, `${albumMagnet}&tr=${encodeURIComponent('wss://other.invalid/')}`)
     check(`${label}apps: a new tracker under an old grant is asked about; a no still opens the album`,
       asked.length === 1 && asked[0].includes('wss://other.invalid/') && newTracker?.ok === true && declinedAgain?.ok === true,
       `asked ${asked.length}: ${JSON.stringify(newTracker).slice(0, 60)}`)
+
+    // An address too long to read whole is not offered at all.
+    asked.length = 0
+    const long = `wss://tracker.invalid/${'x'.repeat(300)}`
+    const longAsked = await ask(site, `${albumMagnet}&tr=${encodeURIComponent(long)}`)
+    check(`${label}apps: a tracker address too long to show whole is not offered`,
+      longAsked?.ok === true && asked.length === 0, `asked ${asked.length}`)
+
+    // Agreed to after a first attempt nobody answered: the torrent is joined
+    // again with them, not left on the trackers it was first added with.
+    const late = 'ef'.repeat(20)
+    asked.length = 0
+    ask(site, `magnet:?xt=urn:btih:${late}`).catch(() => {})
+    await page.waitForFunction(async h => Boolean(await (await import('/js/swarm.js')).getClient().get(h)), { timeout: 15_000 }, late).catch(() => {})
+    ask(site, `magnet:?xt=urn:btih:${late}&tr=${encodeURIComponent('wss://late.invalid/')}`).catch(() => {})
+    const lateAnnounce = await page.waitForFunction(async h => {
+      const torrent = await (await import('/js/swarm.js')).getClient().get(h)
+      const list = JSON.stringify(torrent?.announce ?? [])
+      return list.includes('late.invalid') && list
+    }, { timeout: 15_000 }, late).then(h => h.jsonValue(), () => 'not added')
+    check(`${label}apps: trackers agreed to later reach a torrent nobody answered yet`,
+      lateAnnounce !== 'not added' && asked.length === 2, `asked ${asked.length}; ${lateAnnounce}`)
     const both = await page.evaluate(async () => {
       const { openTorrent } = await import('/js/swarm.js')
       const magnet = `magnet:?xt=urn:btih:${'e'.repeat(40)}`
@@ -4760,8 +4803,8 @@ async function checkApps (gateOrigin, label) {
         window.postMessage({ spore: 'app/open', magnet: m }, '*', [port2])
         setTimeout(() => resolve('no answer'), 3000)
       }), albumMagnet)
-    check(`${label}apps: a request from anything but the viewer's site is ignored`,
-      stranger === 'no answer', JSON.stringify(stranger))
+    check(`${label}apps: a request from anything but the viewer's site is refused`,
+      stranger === 'no answer' || stranger?.ok === false, JSON.stringify(stranger))
 
     // Turning scripts off takes the grant with it.
     await page.click('#scripts-toggle')
@@ -4769,23 +4812,71 @@ async function checkApps (gateOrigin, label) {
     const reads = await page.evaluate(() => localStorage.getItem('spore.reads-allowed'))
     check(`${label}apps: turning the player's scripts off forgets what it may read`,
       !String(reads).includes(album), reads)
+    const closed = await page.waitForFunction(async h => !(await (await import('/js/swarm.js')).getClient().get(h)),
+      { timeout: 10_000 }, absent).then(() => true, () => false)
+    check(`${label}apps: and closes the torrents opened only for it, so their trackers stop hearing from this tab`, closed)
     await page.click('#scripts-toggle')
     await settle(page, () => document.getElementById('probe')?.textContent, t => t === 'on')
     site = await siteFrame(page)
     check(`${label}apps: and the album is refused again`, await status(site, songURL) === 403)
 
-    // Said no to once, a site is not asked again in this tab.
+    // A no is about that torrent: not asked again, but the site may ask for
+    // another; and once its scripts go off and on, for that one too.
     asked.length = 0
-    refuseNext = true
+    questions.answers.push('deny')
     const refusedMagnet = `magnet:?xt=urn:btih:${'c'.repeat(40)}`
     const no = await ask(site, refusedMagnet)
     const noAgain = await ask(site, refusedMagnet)
-    check(`${label}apps: a refusal is answered, and the site is not asked again`,
+    check(`${label}apps: a refusal is answered, and that torrent is not asked about again`,
       no?.ok === false && noAgain?.ok === false && asked.length === 1,
       `${JSON.stringify(no)} ${JSON.stringify(noAgain)} asked ${asked.length}`)
+    questions.answers.push('deny')
+    const another = await ask(site, `magnet:?xt=urn:btih:${'12'.repeat(20)}`)
+    check(`${label}apps: but the site may still ask for another torrent`, another?.ok === false && asked.length === 2, `asked ${asked.length}`)
+
+    // "Stop this site asking" turns its scripts off: the way out of a site
+    // that keeps asking.
+    questions.answers.push('stop')
+    ask(site, `magnet:?xt=urn:btih:${'34'.repeat(20)}`).catch(() => {})
+    const stopped = await settle(page, () => document.getElementById('probe')?.textContent, t => t === 'off')
+    check(`${label}apps: "Stop this site asking" turns its scripts off`, stopped === 'off', stopped)
+    await page.click('#scripts-toggle')
+    await settle(page, () => document.getElementById('probe')?.textContent, t => t === 'on')
+    site = await siteFrame(page)
+    asked.length = 0
+    questions.answers.push('deny')
+    await ask(site, refusedMagnet)
+    check(`${label}apps: with scripts off and on again, a refused torrent may be asked about again`, asked.length === 1, `asked ${asked.length}`)
   } finally {
+    questions.stop()
     await context.close()
   }
+}
+
+/**
+ * Answer the gate's own questions (js/apps.js) as they come up, as a reader
+ * clicking would: `answers` queues the next ones ('allow' when empty, 'deny',
+ * 'stop'); `hold` leaves one on screen; `asked` is what each said.
+ */
+function answerQuestions (page) {
+  const state = { asked: [], answers: [], hold: false, stopped: false, stop () { this.stopped = true } }
+  ;(async () => {
+    while (!state.stopped) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      if (state.hold) continue
+      try {
+        const text = await page.evaluate(() => {
+          const dialog = document.getElementById('app-dialog')
+          return dialog?.open ? dialog.innerText : null
+        })
+        if (!text || state.hold) continue
+        state.asked.push(text)
+        const answer = state.answers.shift() ?? 'allow'
+        await page.evaluate(id => document.getElementById(id).click(), `app-${answer}`)
+      } catch {}
+    }
+  })()
+  return state
 }
 
 /**
@@ -4836,6 +4927,7 @@ async function checkMusicExample (gateOrigin) {
   const context = await browser.createBrowserContext()
   const page = await context.newPage()
   page.on('dialog', dialog => dialog.accept())
+  const questions = answerQuestions(page)
   try {
     await page.goto(gateOrigin + '/', { waitUntil: 'load' })
     await page.waitForFunction(
@@ -4893,6 +4985,7 @@ async function checkMusicExample (gateOrigin) {
     const kept = await settle(page, () => document.querySelector('.library-title')?.textContent, t => t === 'Test Album')
     check('example-music: the library is still there after a reload', kept === 'Test Album', kept)
   } finally {
+    questions.stop()
     await context.close()
   }
 }

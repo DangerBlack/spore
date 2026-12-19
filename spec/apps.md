@@ -26,8 +26,10 @@ relative URLs, like any other resource:
 ```js
 const { port1, port2 } = new MessageChannel()
 port1.onmessage = ({ data }) => {
-  // { ok: true, infoHash, name, files: [{ path, length, url }], truncated }
-  // or { ok: false, reason }
+  // { pending: true }  first, when the reader is being asked: wait on
+  // then { ok: true, infoHash, name, files: [{ path, length, url }], truncated }
+  // or   { ok: false, reason }
+  if (data.pending) return
   if (data.ok) audio.src = data.files[0].url
 }
 parent.postMessage({ spore: 'app/open', magnet: 'magnet:?xt=urn:btih:…' }, '*', [port2])
@@ -47,24 +49,34 @@ no extra code in the app.
      `parent`). The relay forwards it with the site's port, as it forwards
      the worker's requests. The gate takes `<A>` from the relay's **origin**,
      never from anything in the message.
-2. **What is asked for.** A magnet or a 40-character hex infohash. A base32
-   infohash, or anything else the gate cannot name before joining, is refused:
-   the reader is asked about a specific torrent, and the grant is stored
-   against it.
-3. **The question.** If `<A>` already holds a grant for `<B>`, there is no
-   prompt. Otherwise the gate asks with its own dialog, which a page inside the
-   frame cannot draw. The dialog says:
+2. **What is asked for.** A magnet or an infohash. A base32 infohash is
+   decoded to hex: the reader is asked about one specific torrent, and the
+   grant is stored against its hex infohash.
+3. **The question.** If `<A>` already holds a grant for `<B>`, and names no
+   tracker not yet agreed to, there is no prompt. Otherwise the gate answers
+   `{ pending: true }` at once, so the app can say what is happening, and asks
+   with its own dialog, which a page inside the frame cannot draw. It is not
+   `confirm()`: that would stop the gate answering its worker while it is on
+   screen, and a site's audio would stop with a 403. The dialog says:
    - which site asks;
    - which torrent it wants, with its `dn=` name labelled as the site's own
      claim;
-   - which trackers Spore will announce to: its own, and each `wss://` tracker
-     the magnet names, by address;
+   - which trackers Spore will announce to: its own, and each `ws(s)://`
+     tracker the magnet names, by its whole address (one longer than 200
+     characters, or Spore's own written again, is not offered);
    - that the peers and those trackers see the reader's IP address, and that
      what is downloaded is shared like any torrent;
    - that the site will be able to read every file in it;
    - how to take it back.
-   Only one question is open at a time. A site the reader has said no to gets
-   no further prompts in this tab: its requests are answered with a refusal.
+   One question per site is open at a time; a request that would need another
+   meanwhile is refused with a reason saying so. A no is about that torrent,
+   or that tracker: not asked about again in this tab, while the site may still
+   ask for others. **Stop this site asking** turns the site's scripts off,
+   which is the way out of a site that keeps asking. When a site's scripts go
+   off, what it was refused is forgotten too. Every request that carries a
+   port gets an answer, even one the gate drops (not the viewer's site, a
+   relay already replaced): an app left waiting cannot tell a question on
+   screen from a request that went nowhere.
 4. **Joining.** The gate opens `<B>` with the same `openTorrent` as any site.
    It joins with nothing selected, takes small torrents whole and large ones as
    they are read. It builds the magnet itself: the infohash, Spore's own
@@ -76,7 +88,10 @@ no extra code in the app.
    site put in the magnet (web seeds, peer addresses) is passed on. Without
    this a granted site could have the gate connect to any host it named,
    carrying whatever it wrote into the address, with no question asked. Two
-   requests for the same torrent at once share one join.
+   requests for the same torrent at once share one join, hex or base32. A
+   torrent in the client keeps the trackers it was added with, so one the gate
+   joined for an app that never got its metadata is joined again from scratch
+   when trackers have been agreed to since.
 5. **The answer.** The site gets the infohash, the torrent's name and its file
    list. Each file has a `url` the site can use as it is. The list is capped
    at 5000 entries, with `truncated: true` beyond that: enough for an album
@@ -118,7 +133,9 @@ Spore link the gate intercepts and opens as a site of its own.
   update (`sp_update`) is a possible later step.
 - Revoked when the reader turns scripts off for `<A>`. Only a site with
   scripts on can ask, so the two go together. There is no separate list to
-  manage yet.
+  manage yet. The torrents the gate joined only for `<A>` are closed then too,
+  so the trackers agreed to for it stop hearing from this tab; one the gate
+  still shows, keeps offline or opened for another site stays.
 - Honoured only while `<A>`'s scripts are on, whatever turned them off. A grant
   left behind (Diagnostics' reset clears both lists, but storage can be edited)
   is worth nothing on its own.

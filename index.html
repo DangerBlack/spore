@@ -527,6 +527,23 @@
   </div>
 </dialog>
 
+<!-- A site asking to read another torrent (js/apps.js). The gate's own
+     question: a page inside the frame cannot draw it. Not confirm(): that
+     would stop the gate answering its worker, and a site's audio with it. -->
+<dialog id="app-dialog">
+  <div class="dialog-head">
+    <h2 id="app-title"></h2>
+  </div>
+  <div id="app-body"></div>
+  <ul id="app-trackers" class="app-trackers"></ul>
+  <div id="app-after" class="muted small"></div>
+  <div class="dialog-actions">
+    <button id="app-stop" type="button" class="link">Stop this site asking</button>
+    <button id="app-deny" type="button" class="link">No</button>
+    <button id="app-allow" type="button"></button>
+  </div>
+</dialog>
+
 <dialog id="diagnostics">
   <div class="dialog-head">
     <h2>Diagnostics</h2>
