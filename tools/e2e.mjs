@@ -4811,19 +4811,25 @@ async function checkApps (gateOrigin, label) {
     check(`${label}apps: a request from anything but the viewer's site is refused`,
       stranger === 'no answer' || stranger?.ok === false, JSON.stringify(stranger))
 
-    // Revoked in another tab of this gate: this tab closes its app torrents too.
+    // A grant erased in another tab of this gate (there, scripts off and on
+    // again, while this tab slept): this tab lets go of the torrent too, and
+    // the request still joining is told so at once.
     const pendingHere = '5a'.repeat(20)
-    ask(site, `magnet:?xt=urn:btih:${pendingHere}`).catch(() => {})
+    const hereAnswer = ask(site, `magnet:?xt=urn:btih:${pendingHere}`).catch(e => 'ERR ' + e.message)
     await page.waitForFunction(async h => Boolean(await (await import('/js/swarm.js')).getClient().get(h)), { timeout: 15_000 }, pendingHere).catch(() => {})
-    const scriptsBefore = await page.evaluate(() => localStorage.getItem('spore.scripts-allowed'))
-    await idle.evaluate(p => {
-      const set = JSON.parse(localStorage.getItem('spore.scripts-allowed') ?? '[]').filter(h => h !== p)
-      localStorage.setItem('spore.scripts-allowed', JSON.stringify(set))
-    }, player)
+    const readsBefore = await page.evaluate(() => localStorage.getItem('spore.reads-allowed'))
+    await idle.evaluate((p, h) => {
+      const reads = JSON.parse(localStorage.getItem('spore.reads-allowed') ?? '{}')
+      reads[p] = (reads[p] ?? []).filter(x => x !== h)
+      localStorage.setItem('spore.reads-allowed', JSON.stringify(reads))
+    }, player, pendingHere)
     const closedElsewhere = await page.waitForFunction(async h => !(await (await import('/js/swarm.js')).getClient().get(h)),
       { timeout: 10_000 }, pendingHere).then(() => true, () => false)
-    await page.evaluate(v => localStorage.setItem('spore.scripts-allowed', v), scriptsBefore)
-    check(`${label}apps: scripts turned off in another gate tab close this tab's torrents for the site`, closedElsewhere)
+    const toldHere = await hereAnswer
+    await page.evaluate(v => localStorage.setItem('spore.reads-allowed', v), readsBefore)
+    check(`${label}apps: a grant erased in another gate tab closes this tab's torrent for it`, closedElsewhere)
+    check(`${label}apps: and the request still joining is told at once that it was taken back`,
+      /taken back/.test(toldHere?.reason ?? ''), JSON.stringify(toldHere))
 
     const pendingThere = '6b'.repeat(20)
     ask(site, `magnet:?xt=urn:btih:${pendingThere}`).catch(() => {})

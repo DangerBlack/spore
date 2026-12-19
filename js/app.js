@@ -270,7 +270,9 @@ async function boot () {
   ui.appDialog.addEventListener('close', onQuestionClosed)
   // A site's scripts turned off in another tab: its torrents here close too.
   window.addEventListener('storage', event => {
-    if (event.key === 'spore.scripts-allowed' || event.key === null) forgetRevoked(gateUses).catch(() => {})
+    if (event.key === 'spore.scripts-allowed' || event.key === 'spore.reads-allowed' || event.key === null) {
+      forgetRevoked(gateUses).catch(() => {})
+    }
   })
   // The link opens its tab on its own; the dialog only has to get out of the way.
   ui.linkLeave.addEventListener('click', () => ui.linkDialog.close())
@@ -749,13 +751,14 @@ const gateOpened = new Set()
 const gateJoining = new Set()
 
 /**
- * Whether the gate itself uses a torrent: shown, opened or being opened. A
- * kept site is one the gate showed, so it is among those opened. Synchronous
+ * Whether the gate itself uses a torrent: shown, opened or being opened, or
+ * kept on this device (restored after a reload without being opened). Synchronous
  * on purpose: apps.js closes a torrent right after asking, with no wait
  * between in which the gate could start using it.
  */
 function gateUses (infoHash) {
-  return current?.torrent.infoHash === infoHash || gateOpened.has(infoHash) || gateJoining.has(infoHash)
+  return current?.torrent.infoHash === infoHash || gateOpened.has(infoHash) || gateJoining.has(infoHash) ||
+    keptHashes.has(infoHash)
 }
 
 /** How the reader knows a site, for a question about it. */

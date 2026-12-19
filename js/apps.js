@@ -132,6 +132,7 @@ export async function answerOpen ({ site, siteName, magnet, port, scope, ask, in
     torrent = await openTorrent(magnetURI)
   } catch (err) {
     await release(site, other, inUse)
+    if (!readAllowed(site, other)) return no('The permission to read it was taken back.')
     return no(err instanceof SiteNotFound ? 'No peer answered for that torrent.' : `It could not be opened: ${err.message}`)
   }
   // Taken back while it was joining: let go of it, and say so.
@@ -193,9 +194,12 @@ export async function forgetSite (site, inUse) {
  * to let go of.
  */
 export async function forgetRevoked (inUse) {
-  const sites = new Set([...holders.values()].flatMap(set => [...set]))
-  for (const site of sites) {
-    if (!scriptsAllowed(site)) await forgetSite(site, inUse)
+  // By grant, not by the scripts switch alone: a tab frozen while scripts went
+  // off and on again elsewhere sees them on, but the grants were erased.
+  for (const [other, sites] of [...holders]) {
+    for (const site of [...sites]) {
+      if (!readAllowed(site, other)) await release(site, other, inUse)
+    }
   }
 }
 
