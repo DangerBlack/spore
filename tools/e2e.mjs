@@ -4744,9 +4744,15 @@ async function checkApps (gateOrigin, label) {
     // Agreed to after a first attempt nobody answered: the torrent is joined
     // again with them, not left on the trackers it was first added with.
     const late = 'ef'.repeat(20)
+    const inClient = h => import('/js/swarm.js').then(async m => Boolean(await m.getClient().get(h)))
     asked.length = 0
     ask(site, `magnet:?xt=urn:btih:${late}`).catch(() => {})
-    await page.waitForFunction(async h => Boolean(await (await import('/js/swarm.js')).getClient().get(h)), { timeout: 15_000 }, late).catch(() => {})
+    await page.waitForFunction(inClient, { timeout: 15_000 }, late).catch(() => {})
+    // Nobody answers: the attempt fails (METADATA_SILENT_MS) and the torrent
+    // it added is closed, not left announcing on Spore's trackers alone.
+    const closedAfterFailing = await page.waitForFunction(async h => !(await import('/js/swarm.js').then(m => m.getClient().get(h))),
+      { timeout: 90_000, polling: 1000 }, late).then(() => true, () => false)
+    check(`${label}apps: a torrent joined for an app that nobody answers is closed when the attempt fails`, closedAfterFailing)
     ask(site, `magnet:?xt=urn:btih:${late}&tr=${encodeURIComponent('wss://late.invalid/')}`).catch(() => {})
     const lateAnnounce = await page.waitForFunction(async h => {
       const torrent = await (await import('/js/swarm.js')).getClient().get(h)
@@ -4806,6 +4812,24 @@ async function checkApps (gateOrigin, label) {
     check(`${label}apps: a request from anything but the viewer's site is refused`,
       stranger === 'no answer' || stranger?.ok === false, JSON.stringify(stranger))
 
+    // Revoked in another tab of this gate: this tab closes its app torrents too.
+    const pendingHere = '5a'.repeat(20)
+    ask(site, `magnet:?xt=urn:btih:${pendingHere}`).catch(() => {})
+    await page.waitForFunction(async h => Boolean(await (await import('/js/swarm.js')).getClient().get(h)), { timeout: 15_000 }, pendingHere).catch(() => {})
+    const scriptsBefore = await page.evaluate(() => localStorage.getItem('spore.scripts-allowed'))
+    await idle.evaluate(p => {
+      const set = JSON.parse(localStorage.getItem('spore.scripts-allowed') ?? '[]').filter(h => h !== p)
+      localStorage.setItem('spore.scripts-allowed', JSON.stringify(set))
+    }, player)
+    const closedElsewhere = await page.waitForFunction(async h => !(await (await import('/js/swarm.js')).getClient().get(h)),
+      { timeout: 10_000 }, pendingHere).then(() => true, () => false)
+    await page.evaluate(v => localStorage.setItem('spore.scripts-allowed', v), scriptsBefore)
+    check(`${label}apps: scripts turned off in another gate tab close this tab's torrents for the site`, closedElsewhere)
+
+    const pendingThere = '6b'.repeat(20)
+    ask(site, `magnet:?xt=urn:btih:${pendingThere}`).catch(() => {})
+    await page.waitForFunction(async h => Boolean(await (await import('/js/swarm.js')).getClient().get(h)), { timeout: 15_000 }, pendingThere).catch(() => {})
+
     // Turning scripts off takes the grant with it.
     await page.click('#scripts-toggle')
     await settle(page, () => document.getElementById('probe')?.textContent, t => t === 'off')
@@ -4813,7 +4837,7 @@ async function checkApps (gateOrigin, label) {
     check(`${label}apps: turning the player's scripts off forgets what it may read`,
       !String(reads).includes(album), reads)
     const closed = await page.waitForFunction(async h => !(await (await import('/js/swarm.js')).getClient().get(h)),
-      { timeout: 10_000 }, absent).then(() => true, () => false)
+      { timeout: 10_000 }, pendingThere).then(() => true, () => false)
     check(`${label}apps: and closes the torrents opened only for it, so their trackers stop hearing from this tab`, closed)
     await page.click('#scripts-toggle')
     await settle(page, () => document.getElementById('probe')?.textContent, t => t === 'on')
@@ -4847,6 +4871,53 @@ async function checkApps (gateOrigin, label) {
     questions.answers.push('deny')
     await ask(site, refusedMagnet)
     check(`${label}apps: with scripts off and on again, a refused torrent may be asked about again`, asked.length === 1, `asked ${asked.length}`)
+
+    // Escape is a no, and leaves nothing stuck: the site may ask again.
+    questions.hold = true
+    asked.length = 0
+    const escaped = ask(site, `magnet:?xt=urn:btih:${'78'.repeat(20)}`)
+    await page.waitForFunction(() => document.getElementById('app-dialog').open, { timeout: 10_000 }).catch(() => {})
+    await page.keyboard.press('Escape')
+    const escapedAnswer = await escaped
+    questions.hold = false
+    questions.answers.push('deny')
+    const afterEscape = await ask(site, `magnet:?xt=urn:btih:${'9a'.repeat(20)}`)
+    check(`${label}apps: Escape answers no, and the next question still comes`,
+      escapedAnswer?.ok === false && /said no/.test(escapedAnswer.reason) && afterEscape?.ok === false && asked.length === 1,
+      `${JSON.stringify(escapedAnswer)} / asked ${asked.length}`)
+
+    if (!label) {
+      // On the shared origin the frame's address is the site's to rewrite:
+      // posing as another site gets it nothing.
+      const posed = await site.evaluate((album, magnet) => {
+        const own = location.href
+        history.replaceState(null, '', `/webtorrent/${album}/album/`)
+        return new Promise(resolve => {
+          const { port1, port2 } = new MessageChannel()
+          port1.onmessage = ({ data }) => { if (!data?.pending) resolve(data) }
+          parent.postMessage({ spore: 'app/open', magnet }, '*', [port2])
+          setTimeout(() => resolve('no answer'), 10_000)
+        }).finally(() => history.replaceState(null, '', own))
+      }, album, `magnet:?xt=urn:btih:${'bc'.repeat(20)}`)
+      check('apps: a site that rewrites its address to pose as another is refused',
+        posed?.ok === false && /Only the site Spore is showing/.test(posed.reason), JSON.stringify(posed))
+    }
+
+    // "Stop this site asking" stops the site that asked, even if the reader
+    // has moved to another site under the question.
+    questions.hold = true
+    const stopping = ask(site, `magnet:?xt=urn:btih:${'de'.repeat(20)}`).catch(() => 'gone')
+    await page.waitForFunction(() => document.getElementById('app-dialog').open, { timeout: 10_000 }).catch(() => {})
+    await page.evaluate(h => { location.hash = h }, album)
+    await page.waitForFunction(h => document.getElementById('viewer')?.src.includes(h) || location.hash.includes(h),
+      { timeout: 10_000 }, album).catch(() => {})
+    await new Promise(resolve => setTimeout(resolve, 1500))
+    await page.evaluate(() => document.getElementById('app-stop').click())
+    questions.hold = false
+    await stopping
+    const allowedNow = await page.evaluate(() => localStorage.getItem('spore.scripts-allowed'))
+    check(`${label}apps: "Stop this site asking" stops the site that asked, not the one now shown`,
+      !String(allowedNow).includes(player), allowedNow)
   } finally {
     questions.stop()
     await context.close()

@@ -13,7 +13,7 @@ import { TORRENT_PATH, WHOLE_SITE_BYTES } from './config.js'
 import { collectDiagnostics, resetBrowserState } from './diagnostics.js'
 import { openDatabase, usage } from './idb.js'
 import { KEEP_WARNING, forget, isKept, keep, keptSites, restoreAll, restoreOne, whyNotKeep } from './keep.js'
-import { InvalidSiteRef, decodeFragment, magnetFor, parseSiteRef, webSeedHosts, withPage } from './magnet.js'
+import { InvalidSiteRef, base32ToHex, decodeFragment, magnetFor, parseSiteRef, webSeedHosts, withPage } from './magnet.js'
 import { scriptsAllowed, servePolicyQueries, setScriptsAllowed } from './policy.js'
 import {
   checkPublishable, filesFromDrop, filesFromInput, filesFromPicker, publish
@@ -42,7 +42,7 @@ import { watchForUpdates } from './updates.js'
 import {
   author, forgetAuthor, knownSeq, petname, rememberAuthor, rememberVersion, setPetname
 } from './authors.js'
-import { answerOpen, forgetSite } from './apps.js'
+import { answerOpen, forgetRevoked, forgetSite } from './apps.js'
 import { Viewer, isSporeLink, linkLeaving, listenLast, probeSandbox, relayReport, sandboxWorks } from './viewer.js'
 
 const el = id => document.getElementById(id)
@@ -267,7 +267,11 @@ async function boot () {
   ui.appDeny.addEventListener('click', () => answerQuestion('deny'))
   ui.appStop.addEventListener('click', () => answerQuestion('stop'))
   // Escape, or anything else that closes it, is a no.
-  ui.appDialog.addEventListener('cancel', event => { event.preventDefault(); answerQuestion('deny') })
+  ui.appDialog.addEventListener('close', onQuestionClosed)
+  // A site's scripts turned off in another tab: its torrents here close too.
+  window.addEventListener('storage', event => {
+    if (event.key === 'spore.scripts-allowed' || event.key === null) forgetRevoked(gateUses).catch(() => {})
+  })
   // The link opens its tab on its own; the dialog only has to get out of the way.
   ui.linkLeave.addEventListener('click', () => ui.linkDialog.close())
   ui.saveTorrent.addEventListener('click', onSaveTorrent)
@@ -328,7 +332,7 @@ async function boot () {
       onOpen: (infoHash, ask, port) => {
         // A late relay, already replaced: told so rather than left waiting.
         if (ask?.relay !== ui.viewer.frame.src) return refuseOpen(port, 'That page is no longer the one shown.')
-        answerOpen({ site: infoHash, siteName: nameOf(infoHash), magnet: ask.magnet, port, scope: registration.scope, ask: askReader })
+        answerOpen({ site: infoHash, siteName: nameOf(infoHash), magnet: ask.magnet, port, scope: registration.scope, ask: askReader, inUse: gateUses })
       }
     })
     if (!isolation) answerSitesOnThisOrigin(registration.scope)
@@ -449,6 +453,8 @@ async function open (ref) {
   } catch (err) {
     return fail(err)
   }
+  const joiningNow = parsed.infoHash ?? base32ToHex(/xt=urn:btih:([^&]+)/i.exec(parsed.magnetURI)?.[1] ?? '')
+  if (joiningNow) gateOpened.add(joiningNow)
 
   ui.address.value = ref
   stopWatchingAuthor()
@@ -650,8 +656,10 @@ function answerSitesOnThisOrigin (scope) {
     try { path = frame.location.pathname } catch { return refuse() }
     if (!path.startsWith(base)) return refuse()
     const site = path.slice(base.length).split('/')[0]
-    if (!/^[0-9a-f]{40}$/.test(site)) return refuse()
-    answerOpen({ site, siteName: nameOf(site), magnet: event.data.magnet, port, scope, ask: askReader })
+    // The frame's path is the site's to rewrite (history.replaceState), so it
+    // must also be the site the gate put there.
+    if (!/^[0-9a-f]{40}$/.test(site) || site !== current?.torrent.infoHash) return refuse()
+    answerOpen({ site, siteName: nameOf(site), magnet: event.data.magnet, port, scope, ask: askReader, inUse: gateUses })
   })
 }
 
@@ -700,16 +708,45 @@ function showQuestion () {
   ui.appDeny.focus()
 }
 
+/**
+ * A button sets the answer and closes the dialog; whatever closes it (Escape
+ * included) ends in `close`, which answers 'deny' when no button did. The next
+ * question is shown only after the close has finished, or the browser's own
+ * closing would take it down too.
+ */
+let answered = null
 function answerQuestion (answer) {
+  answered = answer
+  ui.appDialog.close()
+}
+
+function onQuestionClosed () {
+  const answer = answered ?? 'deny'
+  answered = null
   const next = questions.shift()
-  if (ui.appDialog.open) ui.appDialog.close()
   if (!next) return
   next.resolve(answer)
-  if (answer === 'stop' && current && ui.scripts.checked) {
+  if (answer === 'stop') stopAsking(next.question.site)
+  setTimeout(showQuestion, 0)
+}
+
+/** Turn off the scripts of the site that asked, whichever site is on screen now. */
+function stopAsking (site) {
+  if (current?.torrent.infoHash === site && ui.scripts.checked) {
     ui.scripts.checked = false
     onScriptsToggle()
+    return
   }
-  showQuestion()
+  setScriptsAllowed(site, false)
+  forgetSite(site, gateUses).catch(() => {})
+}
+
+/** Torrents the gate has opened itself in this tab: never closed for an app. */
+const gateOpened = new Set()
+
+/** Whether the gate itself uses a torrent: shown, opened, or kept on this device. */
+async function gateUses (infoHash) {
+  return current?.torrent.infoHash === infoHash || gateOpened.has(infoHash) || await isKept(infoHash)
 }
 
 /** How the reader knows a site, for a question about it. */
@@ -2014,10 +2051,7 @@ async function onScriptsToggle () {
   setScriptsAllowed(torrent.infoHash, ui.scripts.checked)
   // Its grants went with its scripts: the torrents opened only for it close,
   // and what it was refused may be asked again.
-  if (!ui.scripts.checked) {
-    forgetSite(torrent.infoHash, async other =>
-      current?.torrent.infoHash === other || await isKept(other)).catch(() => {})
-  }
+  if (!ui.scripts.checked) forgetSite(torrent.infoHash, gateUses).catch(() => {})
 
   // The page on screen, reloaded under the new policy — not the home page,
   // which would also move the address and Share back to it.
