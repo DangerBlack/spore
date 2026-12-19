@@ -187,6 +187,8 @@ function whichTorrent (site, magnet) {
  * @param {(question: object) => Promise<'allow'|'deny'|'stop'>} request.ask
  * @param {object} request.keeper  the gate's own keeping, so both ways share it
  * @param {(torrent: object) => Promise<string|null>} request.keeper.whyNot  why it cannot be kept here
+ * @param {(torrent: object) => string} request.keeper.size  its size, in words
+ * @param {(infoHash: string) => Promise<string|null>} request.keeper.keptName  what it was kept as
  * @param {(torrent: object, site: string) => Promise<void>} request.keeper.keep
  * @param {(infoHash: string) => Promise<void>} request.keeper.forget
  */
@@ -213,6 +215,7 @@ export async function answerKeep ({ action, site, siteName, magnet, port, ask, k
     if (refusal) return no(refusal)
   }
 
+  const keptName = action === 'forget' ? await keeper.keptName(other) : null
   if (asking.has(site)) return no('Spore is already asking the reader something for this site. Ask again when it is answered.')
   asking.add(site)
   reply({ pending: true })
@@ -220,7 +223,7 @@ export async function answerKeep ({ action, site, siteName, magnet, port, ask, k
   try {
     answer = await ask({
       site,
-      ...(action === 'keep' ? keepQuestion(siteName, other, torrent) : forgetQuestion(siteName, other))
+      ...(action === 'keep' ? keepQuestion(siteName, other, torrent, keeper.size(torrent)) : forgetQuestion(siteName, other, keptName))
     })
   } finally {
     asking.delete(site)
@@ -377,12 +380,12 @@ function question (siteName, other, claimed, trackers) {
   }
 }
 
-function keepQuestion (siteName, other, torrent) {
+function keepQuestion (siteName, other, torrent, size) {
   const name = torrent.name ? ` (“${oneLine(torrent.name)}”)` : ''
   return {
     title: `Keep a torrent on this device for “${oneLine(siteName)}”?`,
     paragraphs: [
-      `It asks Spore to keep the torrent ${other}${name}, which it reads, on this device.` +
+      `It asks Spore to keep the torrent ${other}${name}, which it reads, on this device: ${size}.` +
         (torrent.done ? '' : ' This downloads all of it first.'),
       'Spore normally writes nothing to disk. Its contents will be stored here, where anyone who can use this browser profile can see them.',
       'You will seed it every time you open Spore, not only while you use this site. That tells trackers and other peers, again and again over time, that this device holds it. You are also hosting whatever is in it.'
@@ -395,11 +398,12 @@ function keepQuestion (siteName, other, torrent) {
   }
 }
 
-function forgetQuestion (siteName, other) {
+function forgetQuestion (siteName, other, keptName) {
+  const name = keptName ? `“${oneLine(keptName)}” (${other})` : `the torrent ${other}`
   return {
     title: `Forget a kept torrent for “${oneLine(siteName)}”?`,
     paragraphs: [
-      `It asks Spore to delete the torrent ${other} from this device. Spore will no longer seed it when it starts.`
+      `It asks Spore to delete ${name} from this device. Spore will no longer seed it when it starts.`
     ],
     trackers: [],
     after: ['It may have been kept from Spore itself, not only for this site.'],

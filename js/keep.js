@@ -161,12 +161,24 @@ export function fetchWhole (torrent, onProgress = () => {}) {
       torrent.removeListener('ready', start)
       torrent.removeListener('done', onDone)
       torrent.removeListener('error', finish)
+      torrent.removeListener('close', onClose)
       err ? reject(err) : resolve()
     }
     const onDone = () => finish()
+    // Closed while fetching: nothing more will arrive, so say so.
+    const onClose = () => finish(new Error('the torrent was closed before all of it arrived'))
     const start = () => {
       const total = torrent.pieces.length
-      const tick = () => onProgress(Math.round(torrent.progress * total), total, 'fetching')
+      // Counted in whole pieces, not from `progress`: that counts blocks still
+      // being verified, and rounded it read 100% with pieces missing. And done
+      // when every piece is here, `done` or not: WebTorrent decides `done` only
+      // as a piece arrives, so one that never comes again left this waiting.
+      const tick = () => {
+        let have = 0
+        for (let i = 0; i < total; i++) if (torrent.bitfield?.get(i)) have++
+        onProgress(have, total, 'fetching')
+        if (total > 0 && have === total) finish()
+      }
       timer = setInterval(tick, 500)
       torrent.select(0, total - 1)
       tick()
@@ -174,9 +186,18 @@ export function fetchWhole (torrent, onProgress = () => {}) {
     }
     torrent.once('done', onDone)
     torrent.once('error', finish)
+    torrent.once('close', onClose)
     if (torrent.ready) start()
     else torrent.once('ready', start)
   })
+}
+
+/** Torrents restored from this device: their pieces are read from the storage `forget` deletes. */
+const fromDisk = new WeakSet()
+
+/** Whether a torrent reads its pieces from what was kept, and so cannot outlive forgetting it. */
+export function readsFromDisk (torrent) {
+  return fromDisk.has(torrent)
 }
 
 /** Delete a kept site and every byte of it. */
@@ -247,6 +268,7 @@ async function restore (client, site, onAdd) {
 
   await new Promise((resolve, reject) => {
     const torrent = client.add(site.torrentFile, { store: IdbChunkStore }, () => resolve())
+    fromDisk.add(torrent)
 
     // Handed over before the wait, not after. A peer learns what extensions we
     // speak in its BEP 10 handshake, which happens as soon as it connects — so

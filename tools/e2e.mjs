@@ -3938,6 +3938,29 @@ async function checkLargeSitesFetchedAsRead () {
     beforeReady.length === 0 && JSON.stringify(early.selected) === '[[0,2]]' && settledEarly,
     `before ready ${JSON.stringify(beforeReady)}, then ${JSON.stringify(early.selected)}, settled ${settledEarly}`)
 
+  // Every piece here, and `done` never said: WebTorrent decides it only as a
+  // piece arrives, so keeping must see for itself that nothing is missing.
+  const complete = Object.assign(new EventEmitter(), {
+    ready: true, done: false, progress: 1, pieces: [1, 2, 3],
+    bitfield: { get: () => true },
+    select () {}
+  })
+  const fetchedWithoutDone = await Promise.race([fetchWhole(complete).then(() => true), wait(2000).then(() => false)])
+  const counts = []
+  const partial = Object.assign(new EventEmitter(), {
+    ready: true, done: false, progress: 0.999, pieces: new Array(200).fill(0),
+    bitfield: { get: i => i !== 199 },
+    select () {}
+  })
+  const stillFetching = fetchWhole(partial, (have, total) => counts.push(`${have}/${total}`))
+  const settledPartial = await Promise.race([stillFetching.then(() => true, () => true), wait(700).then(() => false)])
+  partial.emit('close')
+  const closedTells = await stillFetching.then(() => 'resolved', err => err.message)
+  check('keeping ends once every piece is here, whether or not "done" comes, and not one piece before',
+    fetchedWithoutDone && !settledPartial && counts.at(-1) === '199/200',
+    `without done ${fetchedWithoutDone}, partial settled ${settledPartial}, counted ${counts.at(-1)}`)
+  check('and a torrent closed while it is fetched ends the keeping with a reason', /closed/.test(closedTells), closedTells)
+
   const publisher = await browser.createBrowserContext().then(c => c.newPage())
   const reader = await browser.createBrowserContext().then(c => c.newPage())
   try {
@@ -4719,8 +4742,9 @@ async function checkApps (gateOrigin, label) {
     asked.length = 0
     questions.answers.push('deny')
     const keepRefused = await ask(site, albumMagnet, 'app/keep')
-    check(`${label}apps: keeping asks the reader, and a no keeps nothing`,
+    check(`${label}apps: keeping asks the reader, saying how much, and a no keeps nothing`,
       keepRefused?.ok === false && asked.length === 1 && /seed it every time you open Spore/.test(asked[0]) &&
+      /on this device: [\d.]+ [kKMG]?B\./.test(asked[0]) &&
       !(await kept(album)), JSON.stringify(keepRefused))
     asked.length = 0
     const keptNow = await ask(site, albumMagnet, 'app/keep')
@@ -4731,8 +4755,9 @@ async function checkApps (gateOrigin, label) {
     asked.length = 0
     questions.answers.push('deny')
     const forgetRefused = await ask(site, albumMagnet, 'app/forget')
-    check(`${label}apps: forgetting asks the reader too, and a no leaves it kept`,
-      forgetRefused?.ok === false && asked.length === 1 && await kept(album), JSON.stringify(forgetRefused))
+    check(`${label}apps: forgetting asks the reader too, naming what was kept, and a no leaves it kept`,
+      forgetRefused?.ok === false && asked.length === 1 && await kept(album) &&
+      new RegExp(`delete “[^”]+” \\(${album}\\)`).test(asked[0]), `${JSON.stringify(forgetRefused)} ${asked[0]?.split('\n').slice(0, 3).join(' | ')}`)
     const forgotten = await ask(site, albumMagnet, 'app/forget')
     check(`${label}apps: once agreed to, it is forgotten`,
       forgotten?.ok === true && forgotten.kept === false && !(await kept(album)), JSON.stringify(forgotten))
