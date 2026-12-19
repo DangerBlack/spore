@@ -388,6 +388,8 @@ function withMetadata (torrent) {
     const onMetadata = () => { cleanup(); resolve(torrent) }
     const onError = err => { cleanup(); reject(err) }
     const giveUp = () => { cleanup(); reject(new SiteNotFound(torrent.infoHash)) }
+    // Closed while waiting (an app's grant taken back, say): nothing to wait for.
+    const onClose = () => { cleanup(); reject(new Error('The torrent was closed while joining.')) }
 
     const onQuiet = () => {
       // A swarm that has produced no peer at all is almost certainly a site
@@ -425,12 +427,14 @@ function withMetadata (torrent) {
       clearTimeout(quiet)
       torrent.removeListener('metadata', onMetadata)
       torrent.removeListener('error', onError)
+      torrent.removeListener('close', onClose)
       torrent.removeListener('wire', onWire)
     }
 
     torrent.on('wire', onWire)
     torrent.once('metadata', onMetadata)
     torrent.once('error', onError)
+    torrent.once('close', onClose)
     arm()
   })
 }

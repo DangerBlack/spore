@@ -52,7 +52,12 @@ function sporeOpen (magnet) {
     }, OPEN_TIMEOUT_MS)
     port1.onmessage = ({ data }) => {
       // Spore says it is asking the reader; the answer comes later.
-      if (data && data.pending) return say('Spore is asking you in its own dialog…')
+      // No deadline while the reader decides: Spore answers once they have,
+      // and joining after that ends within about a minute.
+      if (data && data.pending) {
+        clearTimeout(timer)
+        return say('Spore is asking you in its own dialog…')
+      }
       clearTimeout(timer)
       port1.close()
       if (data && data.ok) resolve(data)
