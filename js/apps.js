@@ -79,7 +79,12 @@ export async function answerOpen ({ site, siteName, magnet, port, scope, ask, in
   // can have them. But each one sees the reader's IP, and its address is
   // whatever the site wrote, so each is asked about by its full address, and a
   // tracker not agreed to is never called.
+  // A torrent already running keeps the trackers it was added with: Spore can
+  // add none to it. Trackers it lacks are not offered, because they would
+  // never be called; once it ends (an open nobody answers is closed), they are.
+  const running = await getClient().get(other)
   const offered = trackersIn(parsed.magnetURI)
+    .filter(url => !running || (running.announce ?? []).includes(url))
   const granted = readAllowed(site, other)
   const fresh = granted ? offered.filter(url => !trackersAllowed(site, other).includes(url)) : offered
 

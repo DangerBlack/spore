@@ -4726,13 +4726,12 @@ async function checkApps (gateOrigin, label) {
       asked.length === 1 && asked[0].includes('wss://tracker.invalid/album') && announced.includes('tracker.invalid'),
       `asked ${asked.length}; ${announced}`)
 
+    // A torrent already running keeps the trackers it was added with; one it
+    // lacks would never be called, so the reader is not asked about it.
     asked.length = 0
-    questions.answers.push('deny', 'deny')
     const newTracker = await ask(site, `${albumMagnet}&tr=${encodeURIComponent('wss://other.invalid/')}`)
-    const declinedAgain = await ask(site, `${albumMagnet}&tr=${encodeURIComponent('wss://other.invalid/')}`)
-    check(`${label}apps: a new tracker under an old grant is asked about, again after a no; a no still opens the album`,
-      asked.length === 2 && asked[0].includes('wss://other.invalid/') && newTracker?.ok === true && declinedAgain?.ok === true,
-      `asked ${asked.length}: ${JSON.stringify(newTracker).slice(0, 60)}`)
+    check(`${label}apps: a tracker a running torrent cannot use is not offered`,
+      asked.length === 0 && newTracker?.ok === true, `asked ${asked.length}: ${JSON.stringify(newTracker).slice(0, 60)}`)
 
     // An address too long to read whole is not offered at all.
     asked.length = 0
