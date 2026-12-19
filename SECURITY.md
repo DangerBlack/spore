@@ -349,12 +349,19 @@ published apart from it, say. The design, and what it leaves out, is in
   the torrent, says that the swarm and its trackers will see the reader's IP
   address and that the site can read every file, and says how to take the
   permission back. After a no, that site is not asked again in that tab.
-- The grant is stored against both infohashes (`spore.reads-allowed`) and is
-  forgotten when the site's scripts are turned off.
+- The grant is stored against both infohashes (`spore.reads-allowed`). It is
+  forgotten when the site's scripts are turned off, and it counts only while
+  they are on.
+- The gate joins the torrent with a magnet it builds from the infohash and its
+  own trackers. Trackers or web seeds in the site's magnet are dropped, so a
+  granted site cannot have the gate connect wherever it likes.
 - The worker (shared origin) or the gate's `relayRequest` (isolation on)
   checks the grant on every request. It refuses another torrent's file when it
-  would be shown as a page (`document`, `iframe`, `frame`, `object`,
-  `embed`), so a grant never puts one torrent's pages on another's origin.
+  would run: shown as a page (`document`, `iframe`, `frame`, `object`,
+  `embed`) or started as a worker (`worker`, `sharedworker`,
+  `serviceworker`). A grant never puts one torrent's pages on another's
+  origin, and never lets a site borrow another's identity, and its grants,
+  through a worker.
 
 How much the grant holds depends on the mode, and nothing pretends otherwise:
 
@@ -373,8 +380,10 @@ the reader's IP address. The dialog says so.
 
 `tools/e2e.mjs` checks the following on both halves, each seen failing with
 its check removed:
-- the read is refused before the grant and after scripts go off;
-- the grant is not given for a page;
+- the read is refused before the grant, after scripts go off, and when the
+  scripts permission is gone some other way;
+- the grant is not given for a page or a worker;
+- the gate joins through its own trackers, not the site's;
 - the gate ignores a request that comes from anything but the viewer's site.
 
 ## The gate's own policy

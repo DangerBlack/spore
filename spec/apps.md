@@ -57,16 +57,21 @@ no extra code in the app.
    - which site asks;
    - which torrent it wants, with its `dn=` name labelled as the site's own
      claim;
-   - that joining the swarm shows the reader's IP address to its peers and its
-     trackers, and that what is downloaded is shared like any torrent;
+   - that joining the swarm, through Spore's own trackers, shows the reader's
+     IP address to its peers and those trackers, and that what is downloaded is
+     shared like any torrent;
    - that the site will be able to read every file in it;
    - how to take it back.
    Only one question is open at a time. A site the reader has said no to gets
    no further prompts in this tab: its requests are answered with a refusal.
 4. **Joining.** The gate opens `<B>` with the same `openTorrent` as any site.
    It joins with nothing selected, takes small torrents whole and large ones as
-   they are read, and uses the reader's own trackers plus the ones in the
-   magnet.
+   they are read. It builds the magnet itself from the infohash, with Spore's
+   own trackers: the `tr=`, `ws=` and other parameters the site sent are
+   dropped. Otherwise a site holding a grant could have the gate connect to any
+   host it named, carrying whatever it wrote into the address, with no question
+   asked. The cost: an album announced only on a tracker Spore does not use
+   is not found. Two requests for the same torrent at once share one join.
 5. **The answer.** The site gets the infohash, the torrent's name and its file
    list. Each file has a `url` the site can use as it is. The list is capped
    at 5000 entries, with `truncated: true` beyond that: enough for an album
@@ -90,11 +95,14 @@ The site reads `<B>`'s files at the URLs it was given:
   gate is the authority here: a site with scripts on can replace its own
   origin's worker, but it cannot change the gate.
 
-Even with a grant, a read of another torrent is refused when it would **show
-that torrent as a document** (destinations `document`, `iframe`, `frame`,
-`object`, `embed`). A grant is about reading another torrent's files, not
-about putting `<B>`'s pages inside `<A>`, where they would run under `<A>`'s
-policy and on `<A>`'s origin. Navigating to `<B>` stays what it is today: a
+Even with a grant, a read of another torrent is refused when it would **run
+what it fetches**: show it as a document (destinations `document`, `iframe`,
+`frame`, `object`, `embed`) or start it as a worker (`worker`,
+`sharedworker`, `serviceworker`). A grant is about reading another torrent's
+files, not about putting `<B>`'s pages inside `<A>`, where they would run
+under `<A>`'s policy and on `<A>`'s origin. A worker started from `<B>`'s path
+would be worse: on the shared origin the worker counts a client by its URL, so
+it would count as `<B>`, read with `<B>`'s grants and hand the result to `<A>`. Navigating to `<B>` stays what it is today: a
 Spore link the gate intercepts and opens as a site of its own.
 
 ### Grants
@@ -106,6 +114,9 @@ Spore link the gate intercepts and opens as a site of its own.
 - Revoked when the reader turns scripts off for `<A>`. Only a site with
   scripts on can ask, so the two go together. There is no separate list to
   manage yet.
+- Honoured only while `<A>`'s scripts are on, whatever turned them off. A grant
+  left behind (Diagnostics' reset clears both lists, but storage can be edited)
+  is worth nothing on its own.
 
 ## Why this is safe enough, and where it is not
 

@@ -229,13 +229,37 @@ export function getClient () {
   return client
 }
 
+/** Joins under way, by infohash: `{ joined, done }`. */
+const joining = new Map()
+
 /**
  * Join a swarm and wait for the file list.
  *
  * Idempotent: re-opening a site that is already in the client (a published one,
- * say) returns the existing torrent instead of joining twice.
+ * say) returns the existing torrent instead of joining twice. And two callers
+ * asking at once (the address bar and a site's app/open, a double click) share
+ * one join: each looking, finding nothing and adding would make WebTorrent
+ * refuse the second with "Cannot add duplicate torrent".
  */
-export async function openTorrent (magnetURI, onJoin = () => {}) {
+export function openTorrent (magnetURI, onJoin = () => {}) {
+  const key = /xt=urn:btih:([^&]+)/i.exec(magnetURI)?.[1].toLowerCase() ?? magnetURI
+  let entry = joining.get(key)
+  if (!entry) {
+    let joined
+    const handedOver = new Promise(resolve => { joined = resolve })
+    const done = join(magnetURI, joined)
+    entry = { joined: handedOver, done }
+    joining.set(key, entry)
+    const forget = () => { if (joining.get(key) === entry) joining.delete(key) }
+    done.then(forget, forget)
+  }
+  // Handed over before the wait, so the caller can show what is happening
+  // instead of a spinner that means nothing.
+  entry.joined.then(onJoin)
+  return entry.done
+}
+
+async function join (magnetURI, joined) {
   const wt = getClient()
 
   const existing = await wt.get(magnetURI)
@@ -244,9 +268,7 @@ export async function openTorrent (magnetURI, onJoin = () => {}) {
   // it by then. What the worker serves selects its own pieces as it streams.
   const torrent = existing ?? wt.add(magnetURI, { deselect: true })
 
-  // Handed over before the wait, so the caller can show what is happening
-  // instead of a spinner that means nothing.
-  onJoin(torrent)
+  joined(torrent)
   await withMetadata(torrent)
   if (!existing) takeWholeIfSmall(torrent)
   return torrent

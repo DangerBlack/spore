@@ -235,7 +235,7 @@ function relayRequest (server, scope, infoHash, request, port) {
   if (url.origin !== contentOrigin(infoHash) || !INFOHASH.test(target) || !url.pathname.startsWith(prefix)) {
     return refuse(403, 'A site can only ask for its own files.')
   }
-  if (target !== infoHash && (showsADocument(request.destination) || !readAllowed(infoHash, target))) {
+  if (target !== infoHash && (runsAsASite(request.destination) || !readAllowed(infoHash, target))) {
     return refuse(403, 'A site can only ask for its own files, and for torrents the reader let it read.')
   }
   if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -264,10 +264,10 @@ function relayRequest (server, scope, infoHash, request, port) {
 }
 
 /**
- * Whether a request would show what it fetches as a page. A grant lets a site
- * read another torrent's files, not frame its pages. Kept identical to
- * `showsADocument` in sw.js, which cannot import this module.
+ * Whether a request would run what it fetches: show it as a page, or start it
+ * as a worker. A grant lets a site read another torrent's files, not run them.
+ * Kept identical to `runsAsASite` in sw.js, which cannot import this module.
  */
-export function showsADocument (destination) {
-  return ['document', 'iframe', 'frame', 'object', 'embed'].includes(destination)
+export function runsAsASite (destination) {
+  return ['document', 'iframe', 'frame', 'object', 'embed', 'worker', 'sharedworker', 'serviceworker'].includes(destination)
 }

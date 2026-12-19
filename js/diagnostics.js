@@ -230,6 +230,7 @@ export async function resetBrowserState () {
 
   try {
     localStorage.removeItem('spore.scripts-allowed')
+    localStorage.removeItem('spore.reads-allowed')
   } catch { /* already unwritable, so nothing to remove */ }
 
   return problems
