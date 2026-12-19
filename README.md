@@ -210,14 +210,17 @@ example, can play an album that was published on its own:
 ```js
 const { port1, port2 } = new MessageChannel()
 port1.onmessage = ({ data }) => {
+  // { pending: true } while the reader is being asked, then
   // { ok, infoHash, name, files: [{ path, length, url }], truncated } or { ok: false, reason }
   if (data.ok) document.querySelector('audio').src = data.files[0].url
 }
 parent.postMessage({ spore: 'app/open', magnet: 'magnet:?xt=urn:btih:…' }, '*', [port2])
 ```
 
-Spore asks the reader first, and says that the torrent's swarm will see their
-IP address. Once the reader agrees, the site reads the files at the URLs it was
+Spore asks the reader first, in its own dialog, and says that the torrent's
+swarm, and each `wss://` tracker its magnet names, will see their IP address.
+The reader can agree to the torrent and to those trackers, say no (asking again
+asks again), or stop the site asking at all. Once the reader agrees, the site reads the files at the URLs it was
 given, with byte ranges, so audio and video can seek. Turning the site's
 scripts off withdraws the permission. With content isolation on, the browser
 enforces this. On a gate that shows every site from its own address, a site

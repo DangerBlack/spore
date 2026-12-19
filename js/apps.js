@@ -17,6 +17,7 @@ import { DEFAULT_TRACKERS, TORRENT_PATH } from './config.js'
 import { contentOrigin, encodePath, isolation } from './isolation.js'
 import { InvalidSiteRef, base32ToHex, magnetFor, parseSiteRef } from './magnet.js'
 import { allowRead, allowTrackers, readAllowed, scriptsAllowed, trackersAllowed } from './policy.js'
+import { restoreOne } from './keep.js'
 import { SiteNotFound, getClient, openTorrent } from './swarm.js'
 
 /** Enough for an album and then some; a paged listing is for later. */
@@ -37,7 +38,7 @@ const asking = new Set()
  * when no site holds it any more and the gate does not use it itself.
  */
 const holders = new Map()
-const addedHere = new Set()
+const addedHere = new Map() // infohash → the torrent instance this module added
 
 /** Spore's own trackers, as URL parsing writes them, so a magnet's copy of one is not offered as the magnet's. */
 const OWN_TRACKERS = new Set(DEFAULT_TRACKERS.map(t => { try { return new URL(t).href } catch { return t } }))
@@ -128,8 +129,12 @@ export async function answerOpen ({ site, siteName, magnet, port, scope, ask, in
   hold(site, other)
   let torrent
   try {
-    if (!(await getClient().get(other))) addedHere.add(other)
-    torrent = await openTorrent(magnetURI)
+    // A torrent kept on this device comes back from disk first, as the gate
+    // does for a site: it must open with nobody seeding, and must not be
+    // taken for one this module added.
+    await restoreOne(getClient(), other)
+    const before = await getClient().get(other)
+    torrent = await openTorrent(magnetURI, joined => { if (!before) addedHere.set(other, joined) })
   } catch (err) {
     await release(site, other, inUse)
     if (!readAllowed(site, other)) return no('The permission to read it was taken back.')
@@ -165,11 +170,18 @@ async function release (site, other, inUse) {
   sites?.delete(site)
   if (sites?.size) return
   holders.delete(other)
-  if (!addedHere.has(other)) return
+  const mine = addedHere.get(other)
+  if (!mine) return
   const torrent = await getClient().get(other)
+  // The one this module added, still: one closed meanwhile, and another added
+  // since under the same infohash by someone else, are not ours to close.
+  if (torrent !== mine || mine.destroyed) {
+    if (addedHere.get(other) === mine) addedHere.delete(other)
+    return
+  }
   // Checked after the last wait, with none between it and the destroy:
   // something may have started using the torrent meanwhile.
-  if (!torrent || torrent.destroyed || holders.has(other) || inUse(other)) return
+  if (holders.has(other) || inUse(other)) return
   addedHere.delete(other)
   torrent.destroy()
 }

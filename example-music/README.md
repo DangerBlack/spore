@@ -35,7 +35,9 @@ someone else listens to it.
 
 The parts of `app.js` worth copying:
 
-- `sporeOpen()`: the whole protocol with the gate, in twenty lines.
+- `sporeOpen()`: the whole protocol with the gate, in twenty lines. Spore
+  answers `{ pending: true }` first when it has to ask the reader: wait on,
+  with no deadline, until the real answer comes.
 - No `<form>`: Spore shows sites in a sandbox without `allow-forms`, so a
   form never submits and its `submit` event never fires. Handle the button's
   click and the Enter key instead.
