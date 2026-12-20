@@ -553,7 +553,7 @@ async function oneSiteMissingItsPage (legacy) {
   if (!candidate) return null
   const ownFolder = (await readdir(contentPath, { withFileTypes: true })).some(entry => {
     if (!entry.isDirectory() || !existsSync(join(contentPath, entry.name, 'index.html'))) return false
-    if (entry.name === candidate.name) return true
+    if (foldName(entry.name) === foldName(candidate.name)) return true
     try {
       return normalizeSite(entry.name) === candidate.series
     } catch {
@@ -758,24 +758,28 @@ async function siteFolders () {
   // a new history and leave every reader of the old one behind.
   const histories = await historiesOnDisk()
   const ownHistory = new Set(histories.map(history => history.series))
-  // Which folder is which site, strongest first:
-  //  - the folder a history records it is published from is that site;
-  //  - a folder named after a series is that series;
-  //  - before a history records a folder, one named what it recorded as the
-  //    site's name (SPORE_SITE_NAME, for a seeder moved by hand) is that site.
+  // Which folder is which site. A folder named after a series that has a
+  // history is that series. Otherwise, a folder a history records it is
+  // published from is that history's site; and before a history records one,
+  // a folder named what it recorded as the site's name (SPORE_SITE_NAME, for a
+  // seeder moved by hand) is too. Anything else is the series its name makes.
   // Names are compared without case, as series are.
-  const fold = name => String(name).normalize('NFC').toLowerCase()
+  //
+  // Two folders that come out as one site are neither published. Picking one
+  // was tried, both ways round, and each way a plausible rename made the other
+  // folder's content the next version of a site it had nothing to do with.
   const recordedFolder = new Map()
   const recordedName = new Map()
+  const ambiguous = new Set()
   for (const history of histories) {
-    if (history.folder) recordedFolder.set(fold(history.folder), history.series)
-    else if (history.name && seriesOfName(history.name) !== history.series) {
-      recordedName.set(fold(history.name), history.series)
+    if (history.folder) {
+      const key = foldName(history.folder)
+      if (recordedFolder.has(key) && recordedFolder.get(key) !== history.series) ambiguous.add(key)
+      recordedFolder.set(key, history.series)
+    } else if (history.name && seriesOfName(history.name) !== history.series) {
+      recordedName.set(foldName(history.name), history.series)
     }
   }
-  const RECORDED = 3
-  const OWN = 2
-  const OLD = 1
 
   const found = new Map()
   const clashing = new Set()
@@ -795,21 +799,25 @@ async function siteFolders () {
     } catch (err) {
       problem = err
     }
-    let series, rank
-    if (recordedFolder.has(fold(entry.name))) {
-      series = recordedFolder.get(fold(entry.name))
-      rank = series === own ? OWN : RECORDED
-    } else if (recordedName.has(fold(entry.name)) && !(own && ownHistory.has(own))) {
-      series = recordedName.get(fold(entry.name))
-      rank = OLD
-      sayOnce(`named:${entry.name}`, `${folder} is the site “${series}”: its history ` +
-        `was published under the name “${entry.name}”.\n`)
+    const key = foldName(entry.name)
+    let series
+    if (own && ownHistory.has(own)) {
+      series = own
+    } else if (ambiguous.has(key)) {
+      sayOnce(`ambiguous:${entry.name}`, 'Not published: more than one history records ' +
+        `“${entry.name}” as its folder. Move aside the one that is not this site's.\n`)
+      continue
+    } else if (recordedFolder.has(key) || recordedName.has(key)) {
+      series = recordedFolder.get(key) ?? recordedName.get(key)
+      if (series !== own) {
+        sayOnce(`named:${entry.name}`, `${folder} is the site “${series}”, as its ` +
+          'history records.\n')
+      }
     } else if (problem) {
       sayOnce(`bad-name:${entry.name}`, `Not published: “${entry.name}” — ${problem.message}.\n`)
       continue
     } else {
       series = own
-      rank = OWN
     }
     if (!historyFolderFor(series)) {
       sayOnce(`reserved:${entry.name}`, `Not published: “${entry.name}” is a name ` +
@@ -823,32 +831,27 @@ async function siteFolders () {
       continue
     }
     const name = movedSiteName?.folder === folder ? movedSiteName.name : entry.name
-    const candidate = { name, series, folder, rank }
-    const already = found.get(series)
-    if (!already) {
-      found.set(series, candidate)
-      continue
-    }
-    if (already.rank === candidate.rank) {
-      clashing.add(series)
-      continue
-    }
-    // Two folders claim one site by different rights: the stronger is the
-    // site, and the other is not published — never signed as the next version
-    // of a site it may have nothing to do with.
-    const [keep, drop] = already.rank > candidate.rank ? [already, candidate] : [candidate, already]
-    found.set(series, keep)
-    sayOnce(`second:${drop.name}`, `Not published: “${drop.name}” would be the site ` +
-      `“${series}”, which is published from ${keep.folder}. Call it something else ` +
-      'to publish it as a site of its own.\n')
+    if (found.has(series)) clashing.add(series)
+    else found.set(series, { name, series, folder })
   }
 
   for (const series of clashing) {
+    const folders = entries.filter(entry => {
+      const key = foldName(entry.name)
+      return seriesOfName(entry.name) === series ||
+        recordedFolder.get(key) === series || recordedName.get(key) === series
+    }).map(entry => entry.name)
     found.delete(series)
     sayOnce(`clash:${series}`, 'Not published: more than one folder is the site ' +
-      `“${series}” (names are compared without case). Rename one of them.\n`)
+      `“${series}” (${folders.join(', ')}). Rename the one that is not, and it is ` +
+      'published as a site of its own.\n')
   }
-  return [...found.values()].map(({ rank, ...site }) => site)
+  return [...found.values()]
+}
+
+/** A folder or site name as compared: without case, like a series. */
+function foldName (name) {
+  return String(name).normalize('NFC').toLowerCase()
 }
 
 /** The series a folder's own name makes, or null when it makes none. */
@@ -898,7 +901,8 @@ async function tidyHistories () {
     // operator put there, and is theirs: left alone, never seeded, and never
     // allowed to stand in the way of the real one.
     if (!proper ||
-        (seriesOfFolder(entry.name) !== state.site && entry.name !== state.siteName)) {
+        (seriesOfFolder(entry.name) !== state.site &&
+          foldName(entry.name) !== foldName(state.siteName ?? ''))) {
       console.log(`${join(dataPath, entry.name)} holds a copy of the history of ` +
         `“${state.site ?? ''}”; it is left alone and not seeded.\n`)
       continue
@@ -1867,6 +1871,9 @@ async function welcomeNewFolders () {
           (known.folder !== found.folder && !existsSync(join(known.folder, 'index.html')))) {
         known.folder = found.folder
         signatures.delete(found.series)
+        // Recorded now, not at its next edit: until then a folder bearing its
+        // old name would still be taken for it.
+        await known.save()
         console.log(`“${known.name}” is in ${found.folder}; edits to it publish again.\n`)
       }
       continue
