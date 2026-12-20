@@ -315,6 +315,14 @@ let movedSiteName = null
  * leave every reader of the old one behind — and reported as not complete.
  */
 const blocked = new Set()
+/**
+ * Set when any history cannot be read. Which site it belongs to may not be
+ * knowable from its folder's name, so while it is, no folder starts a history
+ * of its own: it could be that site, under another name, starting over.
+ */
+let unreadableHistory = null
+/** Series whose folders currently clash: nothing is published for them. */
+const clashingNow = new Set()
 
 /** series → the content signature of its folder when it was last looked at. */
 const signatures = new Map()
@@ -801,7 +809,14 @@ async function siteFolders () {
     }
     const key = foldName(entry.name)
     let series
-    if (own && ownHistory.has(own)) {
+    if (own && ownHistory.has(own) && recordedFolder.has(key) && recordedFolder.get(key) !== own) {
+      // Its own name is one site's series, and another site's history records
+      // it as that site's folder. Either reading could be the wrong one.
+      sayOnce(`two-ways:${entry.name}`, `Not published: “${entry.name}” is the series of ` +
+        `one site and the recorded folder of “${recordedFolder.get(key)}”. Move aside the ` +
+        'history that is not this folder\'s.\n')
+      continue
+    } else if (own && ownHistory.has(own)) {
       series = own
     } else if (ambiguous.has(key)) {
       sayOnce(`ambiguous:${entry.name}`, 'Not published: more than one history records ' +
@@ -835,16 +850,31 @@ async function siteFolders () {
     else found.set(series, { name, series, folder })
   }
 
+  clashingNow.clear()
   for (const series of clashing) {
     const folders = entries.filter(entry => {
       const key = foldName(entry.name)
       return seriesOfName(entry.name) === series ||
         recordedFolder.get(key) === series || recordedName.get(key) === series
     }).map(entry => entry.name)
+    const history = histories.find(h => h.series === series)
+    const from = history?.folder ?? (history ? history.name : null)
     found.delete(series)
+    clashingNow.add(series)
     sayOnce(`clash:${series}`, 'Not published: more than one folder is the site ' +
-      `“${series}” (${folders.join(', ')}). Rename the one that is not, and it is ` +
-      'published as a site of its own.\n')
+      `“${series}” (${folders.join(', ')}). ` +
+      (from
+        ? `Its history is published from “${from}”: rename the other, and it is published as a site of its own.\n`
+        : 'Rename the one that is not, and it is published as a site of its own.\n'))
+  }
+  if (unreadableHistory) {
+    for (const [series, site] of found) {
+      if (ownHistory.has(series)) continue
+      found.delete(series)
+      sayOnce(`unreadable-wait:${site.name}`, `Not published yet: “${site.name}” would ` +
+        `start a history of its own while ${unreadableHistory} cannot be read, and it may ` +
+        'be that site under another name. Repair that file and restart.\n')
+    }
   }
   return [...found.values()]
 }
@@ -889,6 +919,7 @@ async function tidyHistories () {
       // it says nothing about the real one.
       const guess = seriesOfFolder(entry.name)
       if (guess && historyFolderFor(guess) === entry.name) blocked.add(guess)
+      unreadableHistory = path
       console.error(`${path} cannot be read (${err.message}). Its site is not seeded, ` +
         'and not started over either: repair it.\n')
       continue
@@ -1020,6 +1051,7 @@ class Site {
       // Unreadable is not absent. Starting over would write a one-version
       // history over the record of every version its readers are on.
       blocked.add(this.series)
+      unreadableHistory = this.statePath
       sayOnce(`unreadable:${this.statePath}`, `Not published: ${this.statePath} cannot ` +
         `be read (${err.message}). Repair it; starting over would leave its readers behind.\n`)
       return false
@@ -1833,6 +1865,7 @@ function startWatching () {
  */
 async function look (site) {
   if (!site.folder) return
+  if (clashingNow.has(site.series)) return // said by siteFolders: nothing published
   const gone = `gone:${site.series}:${site.folder}`
   if (!existsSync(join(site.folder, 'index.html'))) {
     sayOnce(gone, `${site.folder} is gone or has no index.html: nothing new is ` +

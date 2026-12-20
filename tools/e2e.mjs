@@ -6728,6 +6728,19 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
       JSON.stringify(await readdir(join(root, 'named-data'))) === '["folio"]',
     namedStill.out.split('\n').filter(line => /series/.test(line)).join(' | '))
 
+  // Its history damaged by a hand edit. The folder's own name is not its
+  // series, so nothing but that file says which site it is: no new history
+  // may start from it until the file is repaired.
+  const goodState = await readFile(namedStatePath, 'utf8')
+  await writeFile(namedStatePath, goodState.replace('{', '{,'))
+  const damaged = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
+  await writeFile(namedStatePath, goodState)
+  check('an unreadable history starts no new one in its place',
+    /Not published yet: “Portfolio”/.test(damaged.out) &&
+      JSON.stringify(await readdir(join(root, 'named-data'))) === '["folio"]',
+    `${JSON.stringify(await readdir(join(root, 'named-data')))}; ` +
+      (damaged.out.split('\n').find(line => /Portfolio|cannot be read/.test(line)) ?? `exit ${damaged.exited}`))
+
   // A new, unrelated folder named after the series, beside the folder the
   // site is recorded as published from. The recorded one is the site; the
   // newcomer is never signed as its next version.
@@ -6736,7 +6749,7 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
   const newcomer = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
   const folioAfterNewcomer = JSON.parse(await readFile(namedStatePath, 'utf8'))
   check('a folder named after the series does not take over the recorded folder',
-    /Not published: more than one folder is the site “folio”/.test(newcomer.out) &&
+    /Not published: more than one folder is the site “folio”.*published from “Portfolio”/.test(newcomer.out) &&
       folioAfterNewcomer.versions.length === 1 && folioAfterNewcomer.folder === 'Portfolio' &&
       !/Offering/.test(newcomer.out),
     newcomer.out.split('\n').filter(line => /folio|Offering/.test(line)).slice(0, 3).join(' | '))
