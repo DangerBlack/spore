@@ -691,7 +691,7 @@ function answerApp (action, { site, magnet, port, scope }) {
  */
 const appKeeper = {
   size: torrent => formatBytes(torrent.length),
-  busy: infoHash => [...keeping].some(torrent => torrent.infoHash === infoHash),
+  busy: infoHash => forgettingNow.has(infoHash) || [...keeping].some(torrent => torrent.infoHash === infoHash),
   /** The name a kept torrent was kept under, for the question that would delete it. */
   async keptName (infoHash) {
     try {
@@ -725,23 +725,36 @@ const appKeeper = {
       await refreshKeptList()
     }
   },
-  async forget (infoHash) {
-    // A kept torrent restored at start reads its pieces from the storage this
-    // deletes: closed first, unless it is the site on screen, so nothing goes
-    // on reading pieces that are gone. Whoever wants it opens it again. One
-    // held in memory (kept in this visit, or published here) is left alone.
-    const closeFromDisk = async () => {
-      const open = await getClient().get(infoHash)
-      if (open && readsFromDisk(open) && current?.torrent !== open) await new Promise(resolve => open.destroy(() => resolve()))
-    }
+  forget: infoHash => forgetKept(infoHash)
+}
+
+/** Forgets under way, by infohash: a keep of the same torrent waits for them. */
+const forgettingNow = new Set()
+
+/**
+ * Forget a kept torrent, from wherever it is asked: the Keep box, the Kept
+ * list, or a site. A copy restored at start reads its pieces from the
+ * storage this deletes, so it is closed first, unless it is the site on
+ * screen; whoever wants it opens it again. One held in memory (kept in this
+ * visit, or published here) is left alone.
+ */
+async function forgetKept (infoHash) {
+  const closeFromDisk = async () => {
+    const open = await getClient().get(infoHash)
+    if (open && readsFromDisk(open) && current?.torrent !== open) await new Promise(resolve => open.destroy(() => resolve()))
+  }
+  forgettingNow.add(infoHash)
+  try {
     await closeFromDisk()
     await forget(infoHash)
     // A restore that was under way (just after a start) finishes before
     // `forget` deletes anything, and may have added it again meanwhile.
     await closeFromDisk()
-    await refreshKeptList()
-    if (current?.torrent.infoHash === infoHash) ui.keep.checked = false
+  } finally {
+    forgettingNow.delete(infoHash)
   }
+  if (current?.torrent.infoHash === infoHash) ui.keep.checked = false
+  await refreshKeptList()
 }
 
 function refuseOpen (port, reason) {
@@ -2170,8 +2183,7 @@ async function onKeepToggle () {
   }
 
   if (!ui.keep.checked) {
-    await forget(torrent.infoHash)
-    await refreshKeptList()
+    await forgetKept(torrent.infoHash)
     return
   }
 
@@ -2214,8 +2226,12 @@ async function onKeepToggle () {
     await refreshKeptList()
   } catch (err) {
     if (onScreen()) {
+      // The site is still here to read: a keep that failed says so, and
+      // leaves it on screen.
       ui.keep.checked = false
-      fail(err)
+      ui.notice.textContent = `This site could not be kept: ${err.message}.`
+      ui.notice.className = 'notice'
+      ui.notice.hidden = false
     } else {
       console.warn(`Spore: keeping ${torrent.name ?? torrent.infoHash} failed after it was left:`, err)
     }
@@ -2301,11 +2317,7 @@ function renderKeptSite (site) {
   const drop = document.createElement('button')
   drop.type = 'button'
   drop.textContent = 'Forget'
-  drop.addEventListener('click', async () => {
-    await forget(site.infoHash)
-    if (current?.torrent.infoHash === site.infoHash) ui.keep.checked = false
-    await refreshKeptList()
-  })
+  drop.addEventListener('click', () => forgetKept(site.infoHash))
   item.append(drop)
 
   return item

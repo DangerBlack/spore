@@ -2009,6 +2009,26 @@ async function checkKeepingOffline (page, infoHash) {
     open.onerror = () => resolve(-1)
   }))
   check('forgetting deletes the stored bytes, not just the record', chunks === 0, `${chunks} chunks left`)
+
+  // The copy restored from disk read its pieces from what was just deleted:
+  // it is closed, not left serving pieces that are gone.
+  const stillOpen = await page.evaluate(async hash => Boolean(await (await import('/js/swarm.js')).getClient().get(hash)), infoHash)
+  check('forgetting closes the copy that read from disk', !stillOpen)
+
+  // Published again, from the same files and so under the same infohash, for
+  // the checks after this one, as a reader would to share it once more.
+  const again = await page.evaluate(async (site, paths) => {
+    const files = []
+    for (const path of paths) {
+      const res = await fetch(`/${site}/${path}`)
+      const file = new File([await res.blob()], path.split('/').pop())
+      file.fullPath = `${site}/${path}`
+      files.push(file)
+    }
+    const { publish } = await import('/js/publish.js')
+    return (await publish(files, site)).infoHash
+  }, SITE, SITE_FILES)
+  check('(the same files published again are the same site)', again === infoHash, again)
 }
 
 /**
@@ -3966,13 +3986,31 @@ async function checkLargeSitesFetchedAsRead () {
   const stalled = Object.assign(new EventEmitter(), {
     ready: true, done: false, progress: 0.5, pieces: new Array(10).fill(0),
     bitfield: { get: i => i < 5 },
-    select () {}
+    select () {},
+    deselect (from, to) { this.deselected = [from, to] }
   })
   const stallTells = await Promise.race([
     fetchWhole(stalled, () => {}, { stallMs: 300 }).then(() => 'resolved', err => err.message),
     wait(3000).then(() => 'hung')
   ])
-  check('keeping gives up on a swarm that stops sending, and says so', /no peer sent the rest/.test(stallTells), stallTells)
+  // A slow peer, still sending one big piece: bytes arrive, whole pieces do
+  // not, and that is no stall.
+  let trickled = 0
+  const slow = Object.assign(new EventEmitter(), {
+    ready: true, done: false, pieces: new Array(4).fill(0),
+    bitfield: { get: i => i < 1 },
+    select () {},
+    deselect () {}
+  })
+  Object.defineProperty(slow, 'downloaded', { get: () => (trickled += 10) })
+  const slowTells = await Promise.race([
+    fetchWhole(slow, () => {}, { stallMs: 300 }).then(() => 'resolved', err => err.message),
+    wait(1500).then(() => 'still fetching')
+  ])
+  slow.emit('close')
+  check('but not on a slow peer still sending a piece', slowTells === 'still fetching', slowTells)
+  check('keeping gives up on a swarm that stops sending, and says so, and stops fetching it',
+    /no peer sent the rest/.test(stallTells) && JSON.stringify(stalled.deselected) === '[0,9]', `${stallTells}; deselected ${JSON.stringify(stalled.deselected)}`)
 
   const publisher = await browser.createBrowserContext().then(c => c.newPage())
   const reader = await browser.createBrowserContext().then(c => c.newPage())

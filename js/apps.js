@@ -208,7 +208,7 @@ export async function answerKeep ({ action, site, siteName, magnet, port, ask, k
 
   // One keep of a torrent at a time: a second would write it twice, and a
   // forget answered now would be undone when the keep finishes.
-  if (keeper.busy(other)) return no('Spore is keeping that torrent right now. Ask again when it is done.')
+  if (keeper.busy(other)) return no('Spore is keeping or forgetting that torrent right now. Ask again when it is done.')
   const kept = await isKept(other)
   if (action === 'forget' ? !kept : kept) return reply({ ok: true, infoHash: other, kept })
 
@@ -238,6 +238,13 @@ export async function answerKeep ({ action, site, siteName, magnet, port, ask, k
   if (!scriptsAllowed(site)) return no('The site\'s scripts were turned off.')
   if (answer === 'stop') return no('The reader stopped this site from asking.')
   if (answer !== 'allow') return no(action === 'keep' ? 'The reader chose not to keep it.' : 'The reader chose to keep it.')
+  // The question may have been on screen a long time: checked again.
+  if (!readAllowed(site, other)) return no('The permission to read it was taken back.')
+  const keptNow = await isKept(other)
+  if (action === 'forget' ? !keptNow : keptNow) return reply({ ok: true, infoHash: other, kept: keptNow })
+  // Last, with no wait between it and the keeping or forgetting below, which
+  // marks the torrent busy before its own first wait.
+  if (keeper.busy(other)) return no('Spore is keeping or forgetting that torrent right now. Ask again when it is done.')
 
   try {
     if (action === 'keep') {
