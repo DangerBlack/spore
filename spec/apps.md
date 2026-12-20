@@ -217,6 +217,17 @@ says so. Spore does not promise anonymity anywhere.
   second gate tab without the torrent answers 404, and after
   `NOT_FOUND_GRACE_MS` that 404 is served: a site's audio stops instead of
   stalling. With one gate tab it stalls and resumes.
+- **Keeping and forgetting racing each other.** Keep and forget run one at a
+  time per torrent, and the gate re-checks after every answer, but the order
+  in which a keep, a forget, a restore from disk at start, turning scripts off
+  and moving to another site can interleave is large. Seven review rounds
+  closed the orders they found; the rest are rare. The worst outcomes seen
+  were a Keep box showing a stale state until the next site, or a torrent
+  closed that the reader opens again with a click; never a torrent kept
+  without the reader saying yes, nor one read without a grant. Not covered
+  by a test, and checked by reasoning only: the Keep box during an app's
+  keep, scripts turned off in the middle of a keep, and Mycelium reopening an
+  album Spore closed.
 
 ## Not done, on purpose
 

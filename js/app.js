@@ -652,7 +652,7 @@ function showInViewer (infoHash, path, { scripts }) {
 function answerSitesOnThisOrigin (scope) {
   const base = new URL(`${TORRENT_PATH}/`, scope).pathname
   window.addEventListener('message', event => {
-    const action = APP_ACTIONS[event.data?.spore]
+    const action = APP_ACTIONS.get(event.data?.spore)
     if (!action) return
     const frame = ui.viewer.frame.contentWindow
     const [port] = event.ports
@@ -673,7 +673,7 @@ function answerSitesOnThisOrigin (scope) {
 }
 
 /** What a site may ask for (spec/apps.md): the message, and what it does. */
-const APP_ACTIONS = { 'app/open': 'open', 'app/keep': 'keep', 'app/forget': 'forget' }
+const APP_ACTIONS = new Map([['app/open', 'open'], ['app/keep', 'keep'], ['app/forget', 'forget']])
 
 /** A site's request, from whichever way it came, with the site already established. */
 function answerApp (action, { site, magnet, port, scope }) {
@@ -714,6 +714,9 @@ const appKeeper = {
         ui.progress.textContent = `${phase === 'fetching' ? 'fetching to keep' : 'keeping'} ${Math.floor((done / total) * 100)}%`
       })
     } finally {
+      // The kept list first, then out of `keeping`: in between, nothing that
+      // closes unused torrents may see this one as unused.
+      await refreshKeptList()
       keeping.delete(torrent)
       // Read first, then checked: the reader may move on during the read.
       const keptNow = await isKept(torrent.infoHash)
@@ -755,7 +758,10 @@ async function forgetKept (infoHash) {
   } finally {
     forgettingNow.delete(infoHash)
   }
-  if (current?.torrent.infoHash === infoHash) ui.keep.checked = false
+  if (current?.torrent.infoHash === infoHash && !keeping.has(current.torrent)) {
+    ui.keep.checked = false
+    ui.keep.disabled = false
+  }
   await refreshKeptList()
 }
 
