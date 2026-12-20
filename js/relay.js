@@ -207,7 +207,8 @@ function show (src, { scripts, sandbox }) {
   // site from this relay's origin, never from what the site says.
   window.addEventListener('message', event => {
     if (event.source !== frame.contentWindow || event.origin !== location.origin) return
-    const action = { 'app/open': 'open', 'app/keep': 'keep', 'app/forget': 'forget' }[event.data?.spore]
+    const actions = new Map([['app/open', 'open'], ['app/keep', 'keep'], ['app/forget', 'forget']])
+    const action = actions.get(event.data?.spore)
     if (!action) return
     const [port] = event.ports
     if (!port) return
