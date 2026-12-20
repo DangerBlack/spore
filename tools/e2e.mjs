@@ -6567,6 +6567,29 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
     stray.out.split('\n').find(line => /one-site/.test(line)) ?? `exit ${stray.exited}`)
   await rm(join(site, 'index.html'))
 
+  // A history moved by hand into a folder named after the site, in its case,
+  // rather than after its series. Skipped, the site's folder would start a
+  // fresh history and leave every reader of the old one behind.
+  await rename(join(data, 'notes'), join(data, 'NOTES'))
+  const misplaced = await start()
+  check('a history in a folder named in another case is put back, not started over',
+    /Moved the history of “notes” from/.test(misplaced.out) &&
+      existsSync(join(data, 'notes', 'versions.json')) && !existsSync(join(data, 'NOTES')) &&
+      /Seeding “notes” — 1 version/.test(misplaced.out),
+    misplaced.out.split('\n').filter(line => /notes|NOTES/.test(line)).join(' | '))
+
+  // One site that cannot be read is that site's problem, not every site's.
+  const { chmod } = await import('node:fs/promises')
+  await writeFile(join(site, 'notes', 'secret.txt'), 'nobody may read this')
+  await chmod(join(site, 'notes', 'secret.txt'), 0o000)
+  const broken = await start()
+  await chmod(join(site, 'notes', 'secret.txt'), 0o644)
+  await rm(join(site, 'notes', 'secret.txt'))
+  check('a site that cannot be copied leaves the others served',
+    broken.exited === null && /Seeding “restart-me” — 2 versions/.test(broken.out) &&
+      /Could not publish “notes”/.test(broken.out),
+    `exit ${broken.exited}; ` + (broken.out.split('\n').find(line => /notes/.test(line)) ?? ''))
+
   // Another passphrase. Its versions would never be offered to anyone on the
   // ones already published, so the seeder will not start.
   const other = await start({ SPORE_PASSPHRASE: 'another passphrase, also long enough' })
@@ -6589,6 +6612,33 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
     ambiguous.exited === 1 && existsSync(join(fresh, 'index.html')) &&
       existsSync(join(fresh, 'blog', 'index.html')) && !existsSync(join(fresh, 'site')),
     ambiguous.out.split('\n').find(line => /one-site/.test(line)) ?? `exit ${ambiguous.exited}`)
+
+  // One site in a folder of its own, its folder renamed in case, and an
+  // index.html dropped at the top. That history was never the one-site
+  // layout's, so it may not claim the file — or sweep its own folder into it.
+  await rm(join(fresh, 'index.html'))
+  const single = await start({
+    SPORE_CONTENT: fresh, SPORE_DATA: join(root, 'fresh-data'), SPORE_SITE_NAME: '', SPORE_SITE: ''
+  })
+  await rename(join(fresh, 'blog'), join(fresh, 'Blog'))
+  await writeFile(join(fresh, 'index.html'), '<h1>stray</h1>')
+  const swept = await start({
+    SPORE_CONTENT: fresh, SPORE_DATA: join(root, 'fresh-data'), SPORE_SITE_NAME: '', SPORE_SITE: ''
+  })
+  check('an index.html beside the only site, which is in a folder, is refused',
+    /Seeding “blog” — 1 version/.test(single.out) && swept.exited === 1 &&
+      existsSync(join(fresh, 'Blog', 'index.html')) && existsSync(join(fresh, 'index.html')),
+    swept.out.split('\n').find(line => /one-site/.test(line)) ?? `exit ${swept.exited}`)
+
+  // And with that folder gone altogether: new files at the top are not that
+  // site's next version, only because its history is the only one here.
+  await rename(join(fresh, 'Blog'), join(root, 'blog-away'))
+  const claimed = await start({
+    SPORE_CONTENT: fresh, SPORE_DATA: join(root, 'fresh-data'), SPORE_SITE_NAME: '', SPORE_SITE: ''
+  })
+  check('a history from a folder of its own never claims files at the top',
+    claimed.exited === 1 && existsSync(join(fresh, 'index.html')) && !existsSync(join(fresh, 'blog')),
+    claimed.out.split('\n').find(line => /one-site/.test(line)) ?? `exit ${claimed.exited}`)
 
   await rm(root, { recursive: true, force: true })
 }

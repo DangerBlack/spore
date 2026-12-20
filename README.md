@@ -467,9 +467,9 @@ It refuses rather than guess:
 - a history signed by another key than the passphrase gives — publishing under
   it would leave its readers where they are;
 - a `SPORE_SITE` naming another series than the history;
-- an `index.html` at the top of `site/` once there are other sites, or beside
-  folders holding pages of their own with nothing published yet — moving it
-  would sweep every site into one;
+- an `index.html` at the top of `site/` once any site has a folder of its own,
+  or beside a folder holding a page of its own that the site never published —
+  moving it would sweep another site into this one;
 - a history in both places.
 
 To do it by hand instead, stop the seeder, then:
@@ -479,10 +479,13 @@ mkdir site/my-site && mv site/* site/my-site/ 2>/dev/null   # everything but my-
 mkdir data/my-site && mv data/versions.json data/versions data/my-site/
 ```
 
-where `my-site` is the `"site"` recorded in `data/versions.json` — exactly, in
-the same case: it is what the seeder looks for. The old `versions.json` names
-absolute paths under `/data/versions/`; the seeder finds each version under its
-new folder by number, so the file needs no editing.
+where `my-site` is the `"site"` recorded in `data/versions.json`. A history put
+in a folder named otherwise — `data/My-Site/` — is moved to the right one on
+the next start, so a slip here costs nothing; one that cannot be (the right
+folder is taken, or the file is unreadable) is not seeded, its site is not
+started over, and the status reports it under `blocked`. The old
+`versions.json` names absolute paths under `/data/versions/`; the seeder finds
+each version under its new folder by number, so the file needs no editing.
 
 **Do not start a seeder from before this on the moved layout.** It would find
 no history, publish all of `site/` as the first version of a new one, and the
@@ -531,7 +534,9 @@ curl -s localhost:8081
 ```
 
 With one site, its `site`, `current`, `offering` and `versions` are also at the
-top level, where a monitor written for a one-site seeder reads them.
+top level, where a monitor written for a one-site seeder reads them. A history
+that exists and could not be taken up is listed under `blocked`, and makes
+`complete` false.
 
 `complete: false` is the one to alert on: some version of some site does not
 verify, or a site has nothing to serve. It is also the Docker `HEALTHCHECK`,

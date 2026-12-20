@@ -75,7 +75,7 @@
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import {
-  chown, cp, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile
+  chmod, chown, cp, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile
 } from 'node:fs/promises'
 import { existsSync, openAsBlob } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -193,14 +193,17 @@ if (process.getuid?.() === 0) {
 }
 
 try {
-  // The data directory, and every directory already in it: an earlier run of
+  // The data directory, and every history already in it: an earlier run of
   // this image as root is the obvious way for one of them to belong to
   // somebody else, in which case the parent is writable and the place that
-  // matters is not.
+  // matters is not. Only histories — a volume's own `lost+found` belongs to
+  // root, and is none of this seeder's business.
   await mkdir(dataPath, { recursive: true })
   const dirs = [dataPath]
   for (const entry of await readdir(dataPath, { withFileTypes: true })) {
-    if (entry.isDirectory()) dirs.push(join(dataPath, entry.name))
+    const dir = join(dataPath, entry.name)
+    if (entry.isDirectory() &&
+        (entry.name === 'versions' || existsSync(join(dir, 'versions.json')))) dirs.push(dir)
   }
   for (const dir of dirs) {
     const probe = join(dir, '.writable')
@@ -288,6 +291,13 @@ let lastAnnounceError = null
 let oneSite = false
 /** The site a one-site content directory holds: its series and its name. */
 let theOneSite = null
+
+/**
+ * Series whose history exists and could not be taken up: unreadable, or in a
+ * folder that cannot be put right. Never started afresh — a new history would
+ * leave every reader of the old one behind — and reported as not complete.
+ */
+const blocked = new Set()
 
 /** series → the content signature of its folder when it was last looked at. */
 const signatures = new Map()
@@ -413,7 +423,7 @@ function refuseBoth ({ series, target }) {
  */
 async function whichOneSite (legacy) {
   const moving = existsSync(join(contentPath, MOVING))
-  const histories = await historiesOnDisk({ quiet: true })
+  const histories = await historiesOnDisk()
   const here = join(contentPath, 'index.html')
   const stray = reason => {
     console.error(`${here} is the one-site layout, but ${reason}.\n` +
@@ -421,16 +431,26 @@ async function whichOneSite (legacy) {
       'whatever came with it, into the folder of the site it belongs to.')
     process.exit(1)
   }
+  const listed = list => list.map(h => `“${h.series}”`).join(', ')
 
-  let series, name, from
+  let series, name, from, published
   if (legacy) {
     ({ series, name } = legacy)
     from = legacyStatePath
-  } else if (histories.length === 1) {
-    ({ series, name } = histories[0])
-    from = join(dataPath, historyFolderFor(series), 'versions.json')
-  } else if (histories.length > 1) {
-    stray(`this seeder already holds other sites (${histories.map(h => `“${h.series}”`).join(', ')})`)
+    const others = histories.filter(history => history.series !== series)
+    if (others.length > 0) stray(`this seeder already holds other sites (${listed(others)})`)
+    published = await foldersPublishedIn(legacy.state, dataPath)
+  } else if (histories.length === 1 && histories[0].oneSite) {
+    // Written by a seeder that served this directory as one site, read-only.
+    const [history] = histories
+    ;({ series, name } = history)
+    from = history.path
+    refuseAnotherKey(history.key, from)
+    published = await foldersPublishedIn(history.state, history.base)
+  } else if (histories.length > 0 || blocked.size > 0) {
+    // Sites in folders of their own: an index.html at the top is not one of
+    // them, and none of their histories may claim it.
+    stray(`this seeder already holds sites in folders of their own (${listed(histories)})`)
   } else {
     name = namedSiteName ?? basename(contentPath)
     try {
@@ -444,6 +464,7 @@ async function whichOneSite (legacy) {
       process.exit(2)
     }
     from = null
+    published = new Set()
   }
 
   if (from) {
@@ -461,22 +482,22 @@ async function whichOneSite (legacy) {
     if (namedSiteName != null) name = namedSiteName
   }
 
+  // A folder holding a page of its own is either one of this site's pages or
+  // a site. The newest version says which: what it published is the site's,
+  // and anything else may be a site that moving would sweep into this one.
   if (!moving) {
-    const others = histories.filter(history => history.series !== series)
-    if (others.length > 0) {
-      stray(`this seeder already holds other sites (${others.map(h => `“${h.series}”`).join(', ')})`)
-    }
-    const folders = (await readdir(contentPath, { withFileTypes: true }))
+    const strangers = (await readdir(contentPath, { withFileTypes: true }))
       .filter(entry => entry.isDirectory() && !skippedWhenWalking(entry.name) &&
-        existsSync(join(contentPath, entry.name, 'index.html')))
+        existsSync(join(contentPath, entry.name, 'index.html')) && !published.has(entry.name))
       .map(entry => entry.name)
-    const target = oneSiteFolderName({ series, name })
-    if (folders.includes(target)) stray(`${join(contentPath, target)} is already a site`)
-    // Nothing published yet, so nothing says which layout this is; a folder
-    // holding a page of its own may be one of the site's pages or a site.
-    if (!from && folders.length > 0) {
-      stray(`folders beside it hold sites of their own (${folders.join(', ')}), and with ` +
-        'nothing published yet there is no telling which this is')
+    if (strangers.length > 0) {
+      stray(from
+        ? `${strangers.join(', ')} hold${strangers.length === 1 ? 's' : ''} pages of ` +
+          `${strangers.length === 1 ? 'its' : 'their'} own that “${series}” never ` +
+          'published, so may be sites of their own'
+        : `folders beside it hold pages of their own (${strangers.join(', ')}), and ` +
+          'with nothing published yet there is no telling which this is. If it is ' +
+          `one site, put all of it in a folder of its own, ${join(contentPath, '<name>')}/`)
     }
   }
   return { series, name }
@@ -573,12 +594,21 @@ async function adoptOneSiteHistory (legacy, one) {
       // The torrent's name, kept: a new name is a new magnet for the next
       // version, and that should be the operator's choice, not the move's.
       siteName: one?.series === legacy.series ? one.name : legacy.name,
+      ...(oneSite && one?.series === legacy.series ? { layout: 'one-site' } : {}),
       versions: legacy.versions
     }, null, 2) + '\n')
   }
   await rm(legacyStatePath)
   console.log(`Moved the history of “${legacy.series}” (${legacy.versions.length} version` +
     `${legacy.versions.length === 1 ? '' : 's'}) into ${legacy.target}. This happens once.\n`)
+}
+
+/** Give every folder under `dir` to its owner to write in. */
+async function writableFolders (dir) {
+  await chmod(dir, 0o755)
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) await writableFolders(join(dir, entry.name))
+  }
 }
 
 /** Write a file so that it is either the old one or the new one, never half. */
@@ -649,6 +679,12 @@ async function siteFolders () {
         'this seeder keeps for itself. Call the folder something else.\n')
       continue
     }
+    if (blocked.has(series)) {
+      sayOnce(`blocked:${entry.name}`, `Not published: “${entry.name}” has a history ` +
+        'this seeder could not take up (said above). Starting another would leave ' +
+        'its readers behind.\n')
+      continue
+    }
     if (found.has(series)) clashing.add(series)
     else found.set(series, { name: entry.name, series, folder })
   }
@@ -662,8 +698,18 @@ async function siteFolders () {
 }
 
 /** Every history in the data directory, whether or not its folder is still here. */
-async function historiesOnDisk ({ quiet = false } = {}) {
-  const found = []
+/**
+ * Put every history in the folder its series names, before anything reads them.
+ *
+ * A history moved by hand may land in a folder named after the site rather
+ * than its series — `data/Blog/` for the series `blog`, which is what the
+ * README's own wording invited. Read as-is it would be skipped, and the site's
+ * folder would start a fresh history beside it, leaving every reader of the
+ * old one behind with nothing logged as wrong. So it is renamed, which loses
+ * nothing; and when it cannot be — unreadable, or the right folder is taken —
+ * its series is blocked rather than started over.
+ */
+async function tidyHistories () {
   for (const entry of await readdir(dataPath, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue
     const path = join(dataPath, entry.name, 'versions.json')
@@ -672,21 +718,85 @@ async function historiesOnDisk ({ quiet = false } = {}) {
     try {
       state = JSON.parse(await readFile(path, 'utf8'))
     } catch (err) {
-      if (!quiet) {
-        console.error(`${path} cannot be read (${err.message}); its site is not seeded.\n`)
-      }
+      const guess = seriesOfFolder(entry.name)
+      if (guess) blocked.add(guess)
+      console.error(`${path} cannot be read (${err.message}). Its site is not seeded, ` +
+        'and not started over either: repair it.\n')
       continue
     }
-    if (historyFolderFor(state.site) !== entry.name) {
-      if (!quiet) {
-        console.error(`${path} is the history of “${state.site ?? ''}”, which does not ` +
-          `belong in ${entry.name}/; it is not seeded.\n`)
-      }
+    const proper = historyFolderFor(state.site)
+    if (proper === entry.name) continue
+    const series = state.site ?? seriesOfFolder(entry.name)
+    if (!proper || existsSync(join(dataPath, proper))) {
+      if (series) blocked.add(series)
+      console.error(`${path} is the history of “${state.site ?? ''}”, which belongs in ` +
+        `${proper ? join(dataPath, proper) : 'no folder at all'}` +
+        (proper ? ', and that is taken' : '') + '. It is not seeded, and the site is ' +
+        'not started over: put the right history in the right folder.\n')
       continue
     }
-    found.push({ series: state.site, name: state.siteName ?? state.site })
+    await rename(join(dataPath, entry.name), join(dataPath, proper))
+    console.log(`Moved the history of “${state.site}” from ${join(dataPath, entry.name)} ` +
+      `to ${join(dataPath, proper)}, the folder its series names.\n`)
+  }
+}
+
+/** The series a history folder's name stands for, when it can be read as one. */
+function seriesOfFolder (name) {
+  try {
+    return normalizeSite(decodeURIComponent(name))
+  } catch {
+    return null
+  }
+}
+
+/** Every history in the data directory, whether or not its folder is still here. */
+async function historiesOnDisk () {
+  const found = []
+  for (const entry of await readdir(dataPath, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const base = join(dataPath, entry.name)
+    const path = join(base, 'versions.json')
+    if (!existsSync(path)) continue
+    let state
+    try {
+      state = JSON.parse(await readFile(path, 'utf8'))
+    } catch {
+      continue // said by tidyHistories, and blocked there
+    }
+    if (historyFolderFor(state.site) !== entry.name) continue // likewise
+    if (blocked.has(state.site)) continue
+    found.push({
+      series: state.site,
+      name: state.siteName ?? state.site,
+      key: state.key ?? null,
+      oneSite: state.layout === 'one-site',
+      path,
+      base,
+      state
+    })
   }
   return found
+}
+
+/**
+ * The top-level folders of a history's newest version: what that site itself
+ * published, as opposed to folders that turned up beside it since.
+ */
+async function foldersPublishedIn (state, base) {
+  const versions = Array.isArray(state.versions) ? state.versions : []
+  const newest = versions[versions.length - 1]
+  if (!newest?.dir) return new Set()
+  const dir = !isAbsolute(newest.dir)
+    ? join(base, newest.dir)
+    : existsSync(newest.dir) ? newest.dir : join(base, 'versions', basename(newest.dir))
+  try {
+    const root = join(dir, newest.name ?? await soleFolder(dir))
+    return new Set((await readdir(root, { withFileTypes: true }))
+      .filter(entry => entry.isDirectory()).map(entry => entry.name))
+  } catch {
+    return new Set()
+  }
 }
 
 /** The one folder inside a version directory: the site, named as it was then. */
@@ -726,8 +836,14 @@ class Site {
     let state
     try {
       state = JSON.parse(await readFile(this.statePath, 'utf8'))
-    } catch {
-      return true // no state yet, or unreadable: this run starts the history
+    } catch (err) {
+      if (err.code === 'ENOENT') return true // no history yet: this run starts it
+      // Unreadable is not absent. Starting over would write a one-version
+      // history over the record of every version its readers are on.
+      blocked.add(this.series)
+      sayOnce(`unreadable:${this.statePath}`, `Not published: ${this.statePath} cannot ` +
+        `be read (${err.message}). Repair it; starting over would leave its readers behind.\n`)
+      return false
     }
     if (refuseAnotherKey(state.key, this.statePath, { fatal })) return false
     // The torrent keeps the name it was published under. A folder renamed
@@ -752,6 +868,9 @@ class Site {
     await writeAtomically(this.statePath, JSON.stringify({
       site: this.series,
       siteName: this.name,
+      // Served from the top of the content directory, read-only. Only such a
+      // history may claim an index.html found there; see whichOneSite.
+      ...(this.fixedName ? { layout: 'one-site' } : {}),
       key: identity?.hex ?? null,
       versions: this.versions.map(version => ({
         ...version, dir: relative(this.dataDir, version.dir).split(sep).join('/')
@@ -831,13 +950,24 @@ class Site {
     // complete — the piece map is in memory — while serving nothing but ENOENT.
     // Peers fail the hash check and re-request forever, so upload climbs, the
     // logs look healthy, and the site never loads.
-    await cp(this.folder, join(staging, this.name), {
-      recursive: true,
-      // The one-site layout's half-finished move, should one be in progress.
-      filter: source => basename(source) !== MOVING
-    })
-    await this.declareIdentity(join(staging, this.name))
-    await this.signContent(join(staging, this.name))
+    try {
+      await cp(this.folder, join(staging, this.name), {
+        recursive: true,
+        // The one-site layout's half-finished move, should one be in progress.
+        filter: source => basename(source) !== MOVING
+      })
+      // `cp` keeps modes, and a torrent carries none. A folder that was
+      // read-only where it is edited would make the copy one this seeder
+      // cannot sign into, or remove when it turns out to be no new version.
+      await writableFolders(staging)
+      await this.declareIdentity(join(staging, this.name))
+      await this.signContent(join(staging, this.name))
+    } catch (err) {
+      // A copy that failed partway is not a version. Left behind, a retry
+      // every look would fill the disk with them.
+      await rm(staging, { recursive: true, force: true })
+      throw err
+    }
 
     const { torrent, ours } = await seedFrom(staging, this.name)
 
@@ -1124,6 +1254,7 @@ function seedFrom (dir, name) {
 // folders exactly as it found them, or the operator who goes back to the
 // previous image to get going again meets a layout it would misread.
 const legacy = await readOneSiteHistory()
+await tidyHistories()
 if (existsSync(join(contentPath, 'index.html')) || existsSync(join(contentPath, MOVING))) {
   theOneSite = await whichOneSite(legacy)
   await gatherOneSite(theOneSite)
@@ -1145,8 +1276,14 @@ if (sites.size === 0) {
 }
 
 for (const site of [...sites.values()]) {
-  await site.load()
+  if (!await site.load()) {
+    sites.delete(site.series)
+    continue
+  }
   await site.restore()
+  // Marks a one-site history as such, which a history moved from the old
+  // layout without its content has not been yet.
+  if (site.fixedName) await site.save()
   if (!site.folder && site.versions.length === 0) {
     // A history whose folder is gone and whose every version is gone with it:
     // nothing to serve, and nobody left to tell.
@@ -1156,8 +1293,16 @@ for (const site of [...sites.values()]) {
   }
   // Taken before publishing, so an edit made while the copy is being taken
   // is seen as an edit at the next look rather than folded into this one.
-  if (site.folder) signatures.set(site.series, await contentSignature(site.folder))
-  const published = site.folder ? await site.publish({ firstRun: true }) : null
+  let published = null
+  try {
+    if (site.folder) signatures.set(site.series, await contentSignature(site.folder))
+    published = site.folder ? await site.publish({ firstRun: true }) : null
+  } catch (err) {
+    // One site's unreadable file is that site's problem. The others are
+    // served, this one reports itself incomplete, and the next look retries.
+    signatures.delete(site.series)
+    console.error(`Could not publish “${site.name}”: ${err.message}\n`)
+  }
   // Offers are attached here, not only where a version is published. The
   // publish path returns early whenever the folder is unchanged — which is
   // every restart that is not also an edit, so the overwhelmingly common one —
@@ -1381,7 +1526,10 @@ function status () {
     // Every version of every site verifies, and every site being published
     // from a folder has one to serve.
     complete: torrents.every(t => t.progress === 1 && t.files.length > 0) &&
-      [...sites.values()].every(site => !site.folder || site.versions.length > 0),
+      [...sites.values()].every(site => !site.folder || site.versions.length > 0) &&
+      blocked.size === 0,
+    // Histories that exist and could not be taken up: see the log.
+    ...(blocked.size > 0 ? { blocked: [...blocked] } : {}),
     files: torrents.reduce((n, t) => n + t.files.length, 0),
     peers: torrents.reduce((n, t) => n + t.numPeers, 0),
     uploaded: torrents.reduce((n, t) => n + t.uploaded, 0),
@@ -1520,10 +1668,12 @@ async function welcomeNewFolders () {
     if (known) {
       // A folder put back after it had gone: publishing resumes from it, and
       // what it holds now is looked at like any edit.
-      if (!known.folder) {
+      // Or renamed in case while running: the same site, in a new place.
+      if (!known.folder ||
+          (known.folder !== found.folder && !existsSync(join(known.folder, 'index.html')))) {
         known.folder = found.folder
         signatures.delete(found.series)
-        console.log(`“${known.name}” is back in ${found.folder}; edits to it publish again.\n`)
+        console.log(`“${known.name}” is in ${found.folder}; edits to it publish again.\n`)
       }
       continue
     }
