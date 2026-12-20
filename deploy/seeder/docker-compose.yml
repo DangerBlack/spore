@@ -1,17 +1,17 @@
-# Seed one site, permanently, including every version of it — this does NOT
-# host the gate.
+# Seed your sites, permanently, including every version of each — this does
+# NOT host the gate.
 #
 # If you are looking for "run Spore so people can browse", that is
-# deploy/gate/. This keeps a single published site reachable when nobody has a
-# tab open.
+# deploy/gate/. This keeps published sites reachable when nobody has a tab open.
 #
 #   cd deploy/seeder
-#   cp .env.example .env && $EDITOR .env     # name, site, passphrase
-#   mkdir -p site data && cp -r /path/to/your-website/. site/
+#   cp .env.example .env && $EDITOR .env     # name, passphrase
+#   mkdir -p site/my-site data && cp -r /path/to/your-website/. site/my-site/
 #   docker compose up -d
 #   curl -s localhost:8081                   # is it actually serving?
 #
-# Edit anything in site/ and a new version is published within
+# Every folder in site/ is a site, named after the folder. Edit anything in one
+# and a new version of that site is published within
 # SPORE_WATCH_SECONDS, signed, and offered to readers still on the old one. The
 # old versions keep being seeded — that is not politeness, it is the mechanism:
 # only a peer holding the version someone is reading can tell them there is a
@@ -48,12 +48,15 @@ services:
       # directory it did not make. It does, but starting from a directory that
       # is already yours is tidier.
       #
-      # The folder you edit. Read-only is fine and correct: the seeder copies
-      # each version into data/ and seeds the copy, so it never writes here.
-      - ./site:/site:ro
-      # Every published version, frozen, plus versions.json. KEEP THIS. It is
-      # what makes each magnet permanent and what lets old readers be told
-      # about new versions.
+      # The folder you edit: one folder per site. The seeder copies each
+      # version into data/ and seeds the copy, and writes here only once — to
+      # move a seeder from before many sites, whose one site sat directly in
+      # site/, into a folder of its own. Read-only, that move cannot happen,
+      # and the site is served as one site, exactly as before.
+      - ./site:/site
+      # Every published version of every site, frozen, plus a versions.json
+      # per site. KEEP THIS. It is what makes each magnet permanent and what
+      # lets old readers be told about new versions.
       - ./data:/data
 
     # Nothing to publish inbound for the swarm itself: WebRTC connections are

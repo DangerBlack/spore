@@ -159,7 +159,7 @@ try {
     }
   }
   // Separate, so a failure in one cannot hide the others.
-  if (!flag('--only-older')) {
+  if (!flag('--only-older') && !flag('--only-seeder')) {
     try {
       await runIsolated()
     } catch (err) {
@@ -167,7 +167,7 @@ try {
       results.push({ name: 'isolation suite completed', pass: false })
     }
   }
-  if (!flag('--only-isolation') && !flag('--only-apps')) try {
+  if (!flag('--only-isolation') && !flag('--only-apps') && !flag('--only-seeder')) try {
     await runOlderBrowsers()
   } catch (err) {
     console.error('\nThe older-browser check itself broke:', describeBreak(err))
@@ -186,6 +186,9 @@ process.exit(failed.length ? 1 : 0)
 /* -------------------------------------------------------------------------- */
 
 async function run () {
+  // The seeder is Node alone; nothing of the gate is needed to check it.
+  if (flag('--only-seeder')) return checkTheSeederSurvivesARestart()
+
   const page = await browser.newPage()
   const console_ = []
   page.on('console', m => console_.push(m.text()))
@@ -6363,7 +6366,8 @@ function freePort () {
  * number that was wrong, and the one a monitor can watch.
  */
 async function checkTheSeederSurvivesARestart () {
-  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises')
+  const { mkdtemp, mkdir, writeFile, rm, readFile, readdir, rename } = await import('node:fs/promises')
+  const { existsSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
 
@@ -6379,31 +6383,44 @@ async function checkTheSeederSurvivesARestart () {
   // are none without a key. Signing adds spore.pub and spore.sig to the two
   // written above, so the site the seeder publishes is four files.
   const FILES = 4
-  const start = () => new Promise((resolve, reject) => {
+  const PASSPHRASE = 'a passphrase long enough to sign a site with'
+  const data = join(root, 'data')
+  const start = (extra = {}) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [seeder], {
       env: {
         ...process.env,
         SPORE_CONTENT: site,
-        SPORE_DATA: join(root, 'data'),
+        SPORE_DATA: data,
         SPORE_SITE_NAME: 'restart-me',
         SPORE_SITE: 'restart-me',
-        SPORE_PASSPHRASE: 'a passphrase long enough to sign a site with',
+        SPORE_PASSPHRASE: PASSPHRASE,
         SPORE_STATUS_PORT: '0',
-        SPORE_WATCH_SECONDS: '0'
+        SPORE_WATCH_SECONDS: '0',
+        ...extra
       },
       stdio: ['ignore', 'pipe', 'pipe']
     })
 
     let out = ''
-    const finish = value => { clearTimeout(timer); child.kill('SIGKILL'); resolve(value) }
+    let settled = false
+    const finish = value => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.kill('SIGKILL')
+      resolve(value)
+    }
     const read = () => ({
       out,
       files: Number(/newest is (\d+) files/.exec(out)?.[1] ?? NaN),
-      offering: Number(/Offering \w+ to readers of (\d+) older/.exec(out)?.[1] ?? NaN)
+      offering: Number(/Offering \w+ to readers of (\d+) older/.exec(out)?.[1] ?? NaN),
+      exited: child.exitCode
     })
     const timer = setTimeout(() => finish(read()), 90_000)
 
     child.on('error', reject)
+    // A refusal is an exit, and the opening report never comes.
+    child.on('exit', () => finish(read()))
     child.stderr.on('data', data => { out += data })
     child.stdout.on('data', data => {
       out += data
@@ -6417,6 +6434,14 @@ async function checkTheSeederSurvivesARestart () {
   check('the seeder serves its files on a first start', first.files === FILES,
     `${first.files} files`)
 
+  // The one-site layout, which every seeder before many sites used: the
+  // site's files directly in the content directory. It is given a folder of
+  // its own, so that a second site can sit beside it.
+  const own = join(site, 'restart-me')
+  check('a one-site content directory is moved into a folder named after the site',
+    existsSync(join(own, 'index.html')) && !existsSync(join(site, 'index.html')),
+    JSON.stringify(await readdir(site)))
+
   // The same data directory, unchanged content: every version is restored from
   // disk and the live folder duplicates the newest. This is the shape that was
   // broken, and it is what every `docker compose up` does.
@@ -6428,7 +6453,7 @@ async function checkTheSeederSurvivesARestart () {
     second.out.split('\n').find(line => /same id/.test(line)) ?? 'no duplicate warning')
 
   // An edit, so there is an older version for the newest to be offered to.
-  await writeFile(join(site, 'index.html'), '<h1>restarted, and edited</h1>')
+  await writeFile(join(own, 'index.html'), '<h1>restarted, and edited</h1>')
   const third = await start()
   check('publishing a second version offers it to readers of the first',
     third.offering === 1, `offering ${third.offering}`)
@@ -6441,5 +6466,95 @@ async function checkTheSeederSurvivesARestart () {
   check('and still offers it after a restart with the folder unchanged',
     fourth.offering === 1, `offering ${fourth.offering}`)
 
+  await checkTheSeederHoldsManySites({ site, own, data, start, root })
+}
+
+/**
+ * Many sites under one key, and a seeder from before that moved to it.
+ *
+ * What matters is what readers of the old layout see after the move: the same
+ * magnets, still served, and still offered the newest version. A history moved
+ * badly looks fine from the server — it seeds, it reports — and strands every
+ * one of them.
+ */
+async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
+  const { mkdir, writeFile, rm, readFile, readdir, rename } = await import('node:fs/promises')
+  const { existsSync } = await import('node:fs')
+  const { join } = await import('node:path')
+
+  const history = join(data, 'restart-me')
+  const hashes = async path =>
+    JSON.parse(await readFile(path, 'utf8')).versions.map(version => version.infoHash)
+  const before = await hashes(join(history, 'versions.json'))
+
+  // Put it back exactly as a seeder from before many sites left it: the files
+  // at the top of the content directory, and the history at the top of the
+  // data directory, recorded under absolute paths and without folder names.
+  for (const entry of await readdir(own)) await rename(join(own, entry), join(site, entry))
+  await rm(own, { recursive: true })
+  const state = JSON.parse(await readFile(join(history, 'versions.json'), 'utf8'))
+  state.versions = state.versions.map(({ name, ...version }) => ({
+    ...version, dir: join(data, 'versions', version.dir.split('/').pop())
+  }))
+  await writeFile(join(data, 'versions.json'), JSON.stringify(state))
+  await rename(join(history, 'versions'), join(data, 'versions'))
+  await rm(history, { recursive: true })
+
+  const moved = await start()
+  check('an old history is moved into the site\'s own folder, once',
+    !existsSync(join(data, 'versions.json')) && !existsSync(join(data, 'versions')) &&
+      existsSync(join(history, 'versions.json')),
+    JSON.stringify(await readdir(data)))
+  const after = existsSync(join(history, 'versions.json'))
+    ? await hashes(join(history, 'versions.json'))
+    : []
+  check('every magnet it held is still the same, and still served',
+    JSON.stringify(after) === JSON.stringify(before) && moved.files === 4,
+    `${JSON.stringify(after)} vs ${JSON.stringify(before)}, ${moved.files} files`)
+  check('and readers of the older one are still offered the newest',
+    moved.offering === 1, `offering ${moved.offering}`)
+
+  // A second site is one more folder. It gets a history of its own, and the
+  // first goes on exactly as it was.
+  await mkdir(join(site, 'notes'))
+  await writeFile(join(site, 'notes', 'index.html'), '<h1>notes</h1>')
+  const two = await start()
+  check('a second folder is a second site, with a history of its own',
+    /Seeding “notes” — 1 version/.test(two.out) && existsSync(join(data, 'notes', 'versions.json')),
+    two.out.split('\n').filter(line => /Seeding/.test(line)).join(' | '))
+  check('and the first site keeps its versions and its offer',
+    /Seeding “restart-me” — 2 versions/.test(two.out) && two.offering === 1,
+    `offering ${two.offering}`)
+
+  // The same series twice. Publishing either would make it the next version
+  // of the other, so neither is published.
+  await mkdir(join(site, 'Notes'))
+  await writeFile(join(site, 'Notes', 'index.html'), '<h1>impostor</h1>')
+  const clash = await start()
+  check('two folders that are the same site are neither published',
+    /more than one folder is the site “notes”/.test(clash.out) &&
+      (await hashes(join(data, 'notes', 'versions.json'))).length === 1,
+    clash.out.split('\n').find(line => /notes/i.test(line)) ?? 'nothing said')
+  await rm(join(site, 'Notes'), { recursive: true })
+
+  // An index.html left at the top after the move. Read as the one-site layout
+  // it would sweep every site into one and publish it to that site's readers.
+  await writeFile(join(site, 'index.html'), '<h1>stray</h1>')
+  const stray = await start()
+  check('a stray index.html beside the sites is refused, and nothing moves',
+    stray.exited === 1 && /is the one-site layout, but/.test(stray.out) &&
+      existsSync(join(site, 'notes', 'index.html')) &&
+      (await hashes(join(history, 'versions.json'))).length === 2,
+    stray.out.split('\n').find(line => /one-site/.test(line)) ?? `exit ${stray.exited}`)
+  await rm(join(site, 'index.html'))
+
+  // Another passphrase. Its versions would never be offered to anyone on the
+  // ones already published, so the seeder will not start.
+  const other = await start({ SPORE_PASSPHRASE: 'another passphrase, also long enough' })
+  check('a history signed by another key is refused',
+    other.exited === 1 && /was signed by the key/.test(other.out),
+    `exit ${other.exited}`)
+
   await rm(root, { recursive: true, force: true })
 }
+

@@ -43,9 +43,10 @@ RUN npm install --no-audit --no-fund webtorrent node-datachannel
 # fails the build. This check exists because a missing one shipped.
 RUN node tools/seed.mjs --help > /dev/null
 
-# /site is the folder to serve, and can be mounted read-only. /data holds a
-# frozen copy of every published version — that is what makes each magnet
-# permanent, and what lets readers on an old version be told about a new one.
+# /site holds the sites to serve, one folder each; it is written to once, to
+# give a one-site layout from before a folder of its own. /data holds a frozen
+# copy of every published version — that is what makes each magnet permanent,
+# and what lets readers on an old version be told about a new one.
 VOLUME ["/site", "/data"]
 
 # The status endpoint, so `docker ps` can report more than "the process has not
