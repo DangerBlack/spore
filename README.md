@@ -472,8 +472,10 @@ and `SPORE_SITE`, if set, must match the history.
 It moves nothing, and says why, unless all of this holds: the history can be
 read and was signed by this passphrase; its series can be a folder name;
 `SPORE_SITE` is unset or the same; the site's `index.html` is at the top of
-`site/`; `site/` is mounted writable (the compose file now does); and there is
-no other history in `data/`. Otherwise make the move by hand.
+`site/`; `site/` is mounted writable (the compose file now does) and the
+seeder's user can write to it — under Docker that is uid 1000 (`SPORE_UID`),
+not necessarily the account that created the folder; and there is no other
+history in `data/`. Otherwise make the move by hand.
 
 By hand, stop the seeder, read the `"site"` in `data/versions.json` — say it is
 `my-site` — then:
