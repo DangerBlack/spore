@@ -6711,7 +6711,8 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
   const { folder: _, ...namedState } = JSON.parse(await readFile(namedStatePath, 'utf8'))
   await writeFile(namedStatePath, JSON.stringify(namedState))
   await rename(join(named, 'folio'), join(named, 'Portfolio'))
-  await rename(join(root, 'named-data', 'folio'), join(root, 'named-data', 'Portfolio'))
+  // Spelled in another case than SPORE_SITE_NAME was: a slip that costs nothing.
+  await rename(join(root, 'named-data', 'folio'), join(root, 'named-data', 'PORTFOLIO'))
   const namedAgain = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
   check('folders named after the site\'s recorded name are that site, not a new one',
     /Seeding “Portfolio” — 1 version/.test(namedFirst.out) &&
@@ -6735,7 +6736,7 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
   const newcomer = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
   const folioAfterNewcomer = JSON.parse(await readFile(namedStatePath, 'utf8'))
   check('a folder named after the series does not take over the recorded folder',
-    /Not published: “folio” would be the site “folio”/.test(newcomer.out) &&
+    /Not published: more than one folder is the site “folio”/.test(newcomer.out) &&
       folioAfterNewcomer.versions.length === 1 && folioAfterNewcomer.folder === 'Portfolio' &&
       !/Offering/.test(newcomer.out),
     newcomer.out.split('\n').filter(line => /folio|Offering/.test(line)).slice(0, 3).join(' | '))
@@ -6755,6 +6756,20 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
   // name is free: a new folder called that is a new site, not its next version.
   await rename(join(named, 'Portfolio'), join(named, 'folio'))
   await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
+
+  // Renamed after its series, the site's old folder name is free while the
+  // site goes on: a new folder called that is a new site beside it.
+  await mkdir(join(named, 'Portfolio'))
+  await writeFile(join(named, 'Portfolio', 'index.html'), '<h1>a new site</h1>')
+  const beside = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
+  const folioBeside = JSON.parse(await readFile(namedStatePath, 'utf8'))
+  check('a folder with the old name beside the renamed site is a site of its own',
+    /Site \(series\): portfolio/.test(beside.out) && /Site \(series\): folio/.test(beside.out) &&
+      folioBeside.versions.length === 1 && folioBeside.folder === 'folio' && !/Offering/.test(beside.out),
+    `folio ${folioBeside.versions.length} version(s), folder ${folioBeside.folder}; ` +
+      beside.out.split('\n').filter(line => /series|Offering|Not published/.test(line)).join(' | '))
+  await rm(join(named, 'Portfolio'), { recursive: true })
+  await rm(join(root, 'named-data', 'portfolio'), { recursive: true, force: true })
   await rename(join(named, 'folio'), join(root, 'folio-away'))
   await mkdir(join(named, 'Portfolio'))
   await writeFile(join(named, 'Portfolio', 'index.html'), '<h1>something unrelated</h1>')

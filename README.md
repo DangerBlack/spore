@@ -495,9 +495,16 @@ where `my-site` is the `"site"` recorded in `data/versions.json`. Folders named
 after the site instead — its `"siteName"`, which is what `SPORE_SITE_NAME` was,
 even when that differs from `SPORE_SITE` — are recognised too: the history is
 moved to the folder its series names, and the content folder is taken as that
-site rather than a new one. That holds until the site has been published from
-a folder: the history then records which, and from then on the old name is
-free — a new folder called that is a new site. So is the series spelled in another case,
+site rather than a new one. The history then records that folder as the site's,
+case aside, for as long as it is published from it; rename the folder after
+the series and the old name is free again — a new folder called that is a new
+site.
+
+Two folders that come out as the same site — a folder named after the series
+beside the one its history records, say — are neither published, and the log
+names both. Rename the one that is not the site, and it is published as a site
+of its own. Picking one would sign the other's content as the next version of
+a site it may have nothing to do with. So is the series spelled in another case,
 `data/My-Site/`. A slip here costs nothing. An
 unreadable history is not seeded, its site is not started over, and the status
 reports it under `blocked`. The old
