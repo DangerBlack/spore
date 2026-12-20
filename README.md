@@ -378,14 +378,14 @@ There is a published image, so this needs no clone:
 
 ```sh
 mkdir spore-seeder && cd spore-seeder
-mkdir -p site data && cp -r /path/to/your-website/. site/
+mkdir -p site/my-site data && cp -r /path/to/your-website/. site/my-site/
 
 curl -O https://raw.githubusercontent.com/DangerBlack/spore/main/deploy/seeder/.env.example
 cp .env.example .env && $EDITOR .env     # name, site, passphrase
 chmod 600 .env                           # it holds your signing passphrase
 
 docker run -d --name spore-seeder --restart unless-stopped \
-  --env-file .env -v "$PWD/site:/site:ro" -v "$PWD/data:/data" \
+  --env-file .env -v "$PWD/site:/site" -v "$PWD/data:/data" \
   -p 127.0.0.1:8081:8081 dangerblack/spore-seeder:latest
 
 docker logs spore-seeder                 # the magnet is printed at startup
@@ -398,7 +398,7 @@ seeder. Or from a clone, with compose:
 ```sh
 cd deploy/seeder
 cp .env.example .env && $EDITOR .env
-mkdir -p site data && cp -r your-website/. site/
+mkdir -p site/my-site data && cp -r your-website/. site/my-site/
 docker compose up -d
 ```
 
@@ -406,10 +406,74 @@ Everything is configured in `.env`, so there are no arguments to get wrong and
 the passphrase never reaches a command line — where `docker inspect`, `ps`, and
 shell history would all have it.
 
-`site/` is your website and can be mounted read-only; the seeder never writes
-there. `data/` holds a frozen copy of every version it has published, plus
-`versions.json`. **Keep `data/`.** It is what makes each magnet permanent and
-what lets readers on an old version ever hear about a new one.
+`site/` holds your websites, one folder each, and the folder's name is the
+site's name. `data/` holds, per site, a frozen copy of every version published,
+plus `versions.json`. **Keep `data/`.** It is what makes each magnet permanent
+and what lets readers on an old version ever hear about a new one.
+
+### More than one site
+
+Every folder in `site/` with an `index.html` is a site of its own, all signed
+with the one passphrase:
+
+```
+site/blog/   →  data/blog/versions/…   the series "blog"
+site/cv/     →  data/cv/versions/…     the series "cv"
+```
+
+The folder's name is the site's series — what an update addresses — so each has
+its own versions and its own successors, and readers of the blog are never
+offered the CV. That makes the name part of the site: lower-case it if you like
+(`Blog` and `blog` are the same series), but do not rename a folder once its
+site is out, or its readers stay on the version they have. No spaces, at most
+64 bytes, and not `versions`. Two folders that are the same series are neither
+published.
+
+A new folder is published at the next look, without a restart. A folder you
+remove stops publishing, and what it already published goes on being seeded:
+those magnets were handed out, and their readers can still be told about the
+newest version. Delete `data/<site>/` to stop that too.
+
+### Moving to one folder per site
+
+A seeder from before this kept one site's files directly in `site/` and its
+history directly in `data/`. It moves both itself, once, on the first start of
+the new image:
+
+- `site/*` into `site/<SPORE_SITE_NAME>/` — or `site/<SPORE_SITE>/`, if the
+  name is not a usable series;
+- `data/versions.json` and `data/versions/` into `data/<SPORE_SITE>/`.
+
+Every frozen version moves byte for byte, so every magnet stays what it was and
+readers on an old one are still offered the newest. After that, `SPORE_SITE`
+and `SPORE_SITE_NAME` are not read again, and a second site is one more folder.
+
+It needs `site/` mounted writable, as the compose file now does. Mounted
+read-only, nothing in it is moved, the history still is, and the site is
+served exactly as before; it says so at startup.
+
+It refuses rather than guess:
+
+- a history signed by another key than the passphrase gives — publishing under
+  it would leave its readers where they are;
+- an `index.html` at the top of `site/` once there are site folders — moving it
+  would sweep every site into one;
+- a history in both places.
+
+To do it by hand instead, stop the seeder, then:
+
+```sh
+mkdir site/my-site && mv site/* site/my-site/ 2>/dev/null   # everything but my-site itself
+mkdir data/my-site && mv data/versions.json data/versions data/my-site/
+```
+
+where `my-site` is your `SPORE_SITE`. The old `versions.json` names absolute
+paths under `/data/versions/`; the seeder finds each version under its new
+folder by number, so the file needs no editing.
+
+**Do not start a seeder from before this on the moved layout.** It would find
+no history, publish all of `site/` as the first version of a new one, and the
+readers of the old versions would hear about none of it.
 
 Nothing needs to be exposed. WebRTC connections are established outbound
 through the trackers, so there are no ports to forward. The only published port
@@ -417,7 +481,7 @@ is the status endpoint, on `127.0.0.1`.
 
 ### Editing the site
 
-Change anything in `site/` and within `SPORE_WATCH_SECONDS` the seeder hashes
+Change anything in a site's folder and within `SPORE_WATCH_SECONDS` the seeder hashes
 it, publishes it as a new version, signs a successor with your key, and offers
 that to anyone still reading an older version. You do not restart anything and
 you do not hand out a new link — readers of the old one are told.
@@ -444,13 +508,20 @@ answers on `SPORE_STATUS_PORT` with what actually matters:
 ```sh
 curl -s localhost:8081
 {
-  "site": "blog", "signed": true, "complete": true,
-  "current": "de1306c4…", "peers": 2, "uploaded": 15982,
-  "versions": [ { "infoHash": "27f3c615…", "complete": true, "peers": 1 }, … ]
+  "signed": true, "complete": true, "peers": 2, "uploaded": 15982,
+  "sites": [
+    { "site": "blog", "publishing": true, "current": "de1306c4…", "offering": 1,
+      "versions": [ { "infoHash": "27f3c615…", "complete": true, "peers": 1 }, … ] },
+    …
+  ]
 }
 ```
 
-`complete: false` is the one to alert on. It is also the Docker `HEALTHCHECK`,
+With one site, its `site`, `current`, `offering` and `versions` are also at the
+top level, where a monitor written for a one-site seeder reads them.
+
+`complete: false` is the one to alert on: some version of some site does not
+verify, or a site has nothing to serve. It is also the Docker `HEALTHCHECK`,
 so `docker compose ps` reports `healthy` rather than merely `Up`.
 
 That check exists because the failure was real and cost an afternoon: the
@@ -642,7 +713,7 @@ deploy/seeder/      container that seeds one site, permanently
 vendor/             WebTorrent, committed verbatim (see vendor/README.md)
 tools/serve.mjs     dev server
 tools/e2e.mjs       browser check of both MVP promises and the security model
-tools/seed.mjs      seed a site from a server: signs, versions, health endpoint
+tools/seed.mjs      seed sites from a server: signs, versions, health endpoint
 tools/release-sums.mjs  the list of files a release signs (release/SHA256SUMS)
 release/            that list, and its signature once the release key signs it
 spec/               protocol drafts, for anyone writing a second gate

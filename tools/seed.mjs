@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Seed a Spore site from a server — every version of it, not just the newest.
+ * Seed Spore sites from a server — every version of each, not just the newest.
  *
  * A browser peer can only talk to other WebRTC peers, so an ordinary
  * BitTorrent client — transmission, rtorrent, a NAS — cannot serve a Spore
@@ -20,10 +20,32 @@
  * drops the previous version the moment it publishes a new one has nobody left
  * to tell.
  *
- * So each version is frozen into `<data>/versions/<seq>/` and seeded from
- * there for as long as it is kept. That also makes each magnet permanent by
- * construction: the bytes behind it never change again, whatever happens to
+ * So each version is frozen into `<data>/<site>/versions/<seq>/` and seeded
+ * from there for as long as it is kept. That also makes each magnet permanent
+ * by construction: the bytes behind it never change again, whatever happens to
  * the live folder.
+ *
+ * ## Many sites, one key
+ *
+ * Every folder in the content directory is a site of its own:
+ *
+ *   /site/blog/   →  series "blog"   →  /data/blog/versions/…, versions.json
+ *   /site/cv/     →  series "cv"     →  /data/cv/…
+ *
+ * The folder's name is the site's name and its series — the BEP 44 salt — so
+ * each has its own history, and an update to one is never offered to readers
+ * of another. They all sign with the one passphrase: a key is an author, and
+ * an author has many sites (spec/mutable-sites.md, "One key, many sites").
+ *
+ * A content directory with an `index.html` of its own is the layout this tool
+ * used before, one site per seeder. It is moved, once, into
+ * `/site/<SPORE_SITE_NAME>/`, and the history in `/data` into `/data/<site>/`,
+ * so that a second site is one more folder. Mounted read-only, it cannot be
+ * moved, and is served as a single site exactly as before.
+ *
+ * A folder that disappears stops publishing, and its history goes on being
+ * seeded: the magnets already given out keep working, and readers on them can
+ * still be told about its newest version. Delete `/data/<site>` to stop that.
  *
  * ## Configuration
  *
@@ -32,27 +54,31 @@
  * `docker inspect`, `ps`, and the shell history of whoever typed them.
  * Command-line flags still override, for one-off runs.
  *
- *   SPORE_SITE_NAME   what the site is called. Part of the infohash: change it
- *                     and it is a different site. Defaults to the folder name,
- *                     which under Docker is the mount point — so set it.
- *   SPORE_SITE        which of your sites this is: the series name, and the
- *                     BEP 44 salt. Defaults to SPORE_SITE_NAME.
  *   SPORE_NAME        the name your key claims for itself, shown to readers.
- *   SPORE_PASSPHRASE  your signing passphrase. Without it the site is
- *                     published unsigned and can never be updated.
- *   SPORE_CONTENT     folder to serve            (default /site)
- *   SPORE_DATA        where versions are kept    (default /data)
+ *   SPORE_PASSPHRASE  your signing passphrase. Without it sites are published
+ *                     unsigned and can never be updated.
+ *   SPORE_CONTENT     folder holding your sites   (default /site)
+ *   SPORE_DATA        where versions are kept     (default /data)
  *   SPORE_STATUS_PORT health endpoint            (default 8081, 0 disables)
  *   SPORE_STATUS_HOST what it listens on          (default 127.0.0.1)
  *   SPORE_WATCH_SECONDS  how often to look for edits (default 30, 0 disables)
- *   SPORE_KEEP_VERSIONS  how many to keep seeding  (default 10)
+ *   SPORE_KEEP_VERSIONS  how many to keep seeding, per site (default 10)
+ *
+ * Only for a content directory in the old one-site layout:
+ *
+ *   SPORE_SITE_NAME   what that site is called; the folder it is moved into.
+ *                     Defaults to the folder name, which under Docker is the
+ *                     mount point — so set it.
+ *   SPORE_SITE        its series name. Defaults to SPORE_SITE_NAME.
  */
 
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
-import { chown, cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  chown, cp, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile
+} from 'node:fs/promises'
 import { existsSync, openAsBlob } from 'node:fs'
-import { basename, join, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { DEFAULT_TRACKERS } from '../js/config.js'
 import { formatSporePub, identityFromPassphrase, fingerprint, saltFor, normalizeSite }
@@ -78,19 +104,24 @@ const setting = (name, fallback) =>
   fallback
 
 if (argv.includes('--help') || argv.includes('-h')) {
-  console.log(`Seed a Spore site, and every version of it, from this machine.
+  console.log(`Seed Spore sites, and every version of each, from this machine.
 
+Every folder in the content directory is a site, named after the folder.
 Configured by environment (see deploy/seeder/.env.example); flags override:
 
-  --content <dir>     folder to serve            (SPORE_CONTENT, /site)
+  --content <dir>     folder holding your sites  (SPORE_CONTENT, /site)
   --data <dir>        where versions are kept    (SPORE_DATA, /data)
-  --site-name <name>  what the site is called    (SPORE_SITE_NAME)
-  --site <name>       which of your sites it is  (SPORE_SITE)
   --name <name>       the name readers see       (SPORE_NAME)
   --status-port <n>   health endpoint            (SPORE_STATUS_PORT, 8081)
   --status-host <h>   what it listens on         (SPORE_STATUS_HOST, 127.0.0.1)
   --watch-seconds <n> how often to look for edits (SPORE_WATCH_SECONDS, 30)
-  --keep-versions <n> how many to keep seeding   (SPORE_KEEP_VERSIONS, 10)
+  --keep-versions <n> how many to keep, per site (SPORE_KEEP_VERSIONS, 10)
+
+A content directory with its own index.html is one site, the older layout. It
+is moved into a folder of its own, once, named by:
+
+  --site-name <name>  what the site is called    (SPORE_SITE_NAME)
+  --site <name>       its series name            (SPORE_SITE)
 
 The passphrase is read from SPORE_PASSPHRASE only, never from a flag: an
 argument is visible in \`docker inspect\`, \`ps\`, and shell history.
@@ -101,7 +132,6 @@ Needs: npm install webtorrent node-datachannel`)
 
 const contentPath = resolve(setting('SPORE_CONTENT', '/site'))
 const dataPath = resolve(setting('SPORE_DATA', '/data'))
-const siteName = setting('SPORE_SITE_NAME', basename(contentPath))
 const claimedName = setting('SPORE_NAME', null)
 const statusPort = Number(setting('SPORE_STATUS_PORT', '8081'))
 // Loopback by default. It used to bind every interface, which was invisible
@@ -118,16 +148,22 @@ const announceSeconds = Math.max(15, Number(setting('SPORE_ANNOUNCE_SECONDS', '6
 // stays in the process and the file that set it.
 const passphrase = process.env.SPORE_PASSPHRASE || null
 
-let series
+// Only the older one-site layout reads these: they name the site that layout
+// held, and the folder it is moved into.
+const legacySiteName = setting('SPORE_SITE_NAME', basename(contentPath))
+let legacySeries
 try {
-  series = normalizeSite(setting('SPORE_SITE', siteName))
+  legacySeries = normalizeSite(setting('SPORE_SITE', legacySiteName))
 } catch (err) {
   console.error(`SPORE_SITE: ${err.message}`)
   process.exit(2)
 }
 
-const versionsPath = join(dataPath, 'versions')
-const statePath = join(dataPath, 'versions.json')
+/** Where the one-site layout kept its history, before it had a folder per site. */
+const legacyStatePath = join(dataPath, 'versions.json')
+const legacyVersionsPath = join(dataPath, 'versions')
+/** Where a one-site content directory is gathered while it is being moved. */
+const MOVING = '.spore-moving'
 
 if (!existsSync(contentPath)) {
   console.error(`Nothing at ${contentPath}. Set SPORE_CONTENT, or mount a folder there.`)
@@ -162,11 +198,16 @@ if (process.getuid?.() === 0) {
 }
 
 try {
-  // Both directories: `versions/` may already exist and be owned by somebody
-  // else — an earlier run of this image as root is the obvious way — in which
-  // case the parent is writable and the place that matters is not.
-  for (const dir of [dataPath, versionsPath]) {
-    await mkdir(dir, { recursive: true })
+  // The data directory, and every directory already in it: an earlier run of
+  // this image as root is the obvious way for one of them to belong to
+  // somebody else, in which case the parent is writable and the place that
+  // matters is not.
+  await mkdir(dataPath, { recursive: true })
+  const dirs = [dataPath]
+  for (const entry of await readdir(dataPath, { withFileTypes: true })) {
+    if (entry.isDirectory()) dirs.push(join(dataPath, entry.name))
+  }
+  for (const dir of dirs) {
     const probe = join(dir, '.writable')
     await writeFile(probe, '')
     await rm(probe, { force: true })
@@ -222,16 +263,14 @@ if (passphrase) {
   console.log(`${await fingerprint(identity.publicKey)}${claimedName ? ` — “${claimedName}”` : ''}`)
 } else {
   console.log(
-    'No SPORE_PASSPHRASE, so this site is unsigned. It will be served, but it\n' +
-    'can never be updated: readers have no key to check a successor against.')
+    'No SPORE_PASSPHRASE, so these sites are unsigned. They will be served, but\n' +
+    'never updated: readers have no key to check a successor against.')
 }
 
-/** @type {{seq: number, infoHash: string, dir: string, createdAt: number}[]} */
-let versions = await loadState()
-/** infoHash → torrent, for everything currently being seeded. */
+/** infoHash → torrent, for everything currently being seeded, every site. */
 const seeding = new Map()
-/** Watchers offering the newest record on older swarms; held so they live. */
-const announcing = []
+/** series → Site, every site this seeder holds a history for. */
+const sites = new Map()
 
 // Declared with the rest of the module state, not beside the functions that
 // use them: `startAnnouncing()` runs near the top of the file, and a `let`
@@ -242,298 +281,671 @@ let lastAnnounceAt = null
 let lastTrackerReplyAt = null
 let lastAnnounceError = null
 
-await restoreVersions()
-const publishedAtStartup = await checkForNewVersion({ firstRun: true })
+/* -------------------------------------------------------------------------- */
+/* Which sites there are                                                      */
+/* -------------------------------------------------------------------------- */
 
-// Offers are attached here, not only where a version is published. The publish
-// path returns early whenever the folder is unchanged — which is every restart
-// that is not also an edit, so the overwhelmingly common one — and it used to
-// take `refreshOffers` with it. The seeder then held every old version and told
-// nobody about the new one: a reader opening last week's magnet was met by a
-// peer that had the successor in memory and never mentioned it.
-if (!publishedAtStartup) await refreshOffers()
+/**
+ * True when the content directory is one site that could not be given a folder
+ * of its own — mounted read-only, typically. It is then served exactly as this
+ * tool always served it, and nothing else is looked for.
+ */
+let oneSite = false
 
-if (versions.length === 0) {
-  console.error('Nothing could be published. Is the folder empty?')
+/** What has already been said about a folder, so a rescan does not repeat it. */
+const said = new Set()
+const sayOnce = (key, line) => {
+  if (said.has(key)) return
+  said.add(key)
+  console.log(line)
+}
+
+/**
+ * The folder a site's history lives in, under the data directory.
+ *
+ * Its series, escaped: a series name may hold a slash, and must not become a
+ * path. `versions` and `versions.json` are what the one-site layout kept at the
+ * top of the data directory, so no site may be called that.
+ */
+function historyFolderFor (series) {
+  const name = encodeURIComponent(series ?? '')
+  if (name === '' || name === '.' || name === '..' ||
+      name === 'versions' || name === 'versions.json') return null
+  return name
+}
+
+/** A name that can be a folder in the content directory, and a site's name. */
+function usableFolderName (name) {
+  return typeof name === 'string' && name !== '' && !/[/\\\0]/.test(name) &&
+    name !== '..' && !skippedWhenWalking(name)
+}
+
+/**
+ * Move a one-site content directory into a folder of its own, once.
+ *
+ * The one-site layout put a site's files directly in the content directory, so
+ * a second site had nowhere to go. Its files are gathered into a hidden folder
+ * first and that is renamed into place, rather than moved straight to
+ * `<content>/<name>/`: the site may itself hold a folder of that name, and an
+ * interrupted move leaves the hidden folder behind, which the next start
+ * finishes.
+ *
+ * It needs the content directory writable. Read-only, nothing is moved and the
+ * site is served as one site, as before — not refused: a seeder that worked
+ * yesterday must not stop because it was upgraded.
+ */
+async function gatherOneSite () {
+  const moving = join(contentPath, MOVING)
+  if (!existsSync(join(contentPath, 'index.html')) && !existsSync(moving)) return
+
+  if (!legacySeries || !historyFolderFor(legacySeries)) {
+    console.error(`SPORE_SITE: “${legacySeries ?? ''}” cannot name a site's history.`)
+    process.exit(2)
+  }
+
+  // Its own name when that is a usable folder that keeps the series, so a site
+  // published as “Blog” is still called “Blog”; otherwise its series name.
+  let folderName = legacySeries
+  try {
+    if (usableFolderName(legacySiteName) && normalizeSite(legacySiteName) === legacySeries) {
+      folderName = legacySiteName
+    }
+  } catch { /* not a series name: use the series */ }
+  if (!usableFolderName(folderName)) {
+    oneSite = true
+    console.log(`The site in ${contentPath} stays where it is: “${folderName}” cannot ` +
+      'be a folder name. It is served as one site, as before.\n')
+    return
+  }
+  const target = join(contentPath, folderName)
+
+  // An index.html at the top is the one-site layout — unless this directory
+  // has already been given a folder per site, and the file is a stray. Moving
+  // then would sweep every other site into this one and publish the lot as its
+  // next version, to its readers, under its signature.
+  if (!existsSync(moving)) {
+    const others = (await historiesOnDisk({ quiet: true }))
+      .filter(history => history.series !== legacySeries)
+    const stray = existsSync(join(target, 'index.html'))
+      ? `${target} is already a site`
+      : others.length > 0
+        ? `this seeder already holds other sites (${others.map(h => `“${h.series}”`).join(', ')})`
+        : null
+    if (stray) {
+      console.error(`${join(contentPath, 'index.html')} is the one-site layout, but ${stray}.\n` +
+        'Nothing is moved and nothing is published. Move that index.html, and ' +
+        'whatever came with it, into the folder of the site it belongs to.')
+      process.exit(1)
+    }
+  }
+
+  const moved = []
+  try {
+    await mkdir(moving, { recursive: true })
+    for (const entry of await readdir(contentPath)) {
+      if (entry === MOVING) continue
+      await rename(join(contentPath, entry), join(moving, entry))
+      moved.push(entry)
+    }
+    await rename(moving, target)
+  } catch (err) {
+    // Put back whatever was moved, so the folder is as the operator left it.
+    for (const entry of moved) {
+      await rename(join(moving, entry), join(contentPath, entry)).catch(() => {})
+    }
+    await rmdir(moving).catch(() => {})
+    if (!['EACCES', 'EPERM', 'EROFS'].includes(err.code)) {
+      console.error(`Could not move the site in ${contentPath} into ${target} ` +
+        `(${err.code ?? err.message}); it is left as it was. Nothing is published.`)
+      process.exit(1)
+    }
+    oneSite = true
+    console.log(`The site in ${contentPath} stays where it is (${err.code ?? err.message}), ` +
+      'and is served as one site, as before.\n' +
+      `To seed more than one site from here, mount ${contentPath} writable and ` +
+      `restart: this site will be moved into ${target}, and another site is then ` +
+      'one more folder beside it.\n')
+    return
+  }
+  console.log(`Moved the site in ${contentPath} into ${target}, so another site ` +
+    'is one more folder beside it. This happens once.\n')
+}
+
+/**
+ * Move the one-site history into the site's own folder, once.
+ *
+ * The one-site layout kept `versions.json` and `versions/` at the top of the
+ * data directory. They are moved to `<data>/<series>/`, which keeps every
+ * frozen version byte for byte: the magnets stay what they were, and readers
+ * on them go on being offered the newest. The state file says which series it
+ * belongs to, so the move does not depend on how the content is laid out.
+ *
+ * In order, so an interrupted move finishes on the next start: the versions
+ * first, then the new state file, and the old one last.
+ */
+async function adoptOneSiteHistory () {
+  if (!existsSync(legacyStatePath)) return
+
+  let state
+  try {
+    state = JSON.parse(await readFile(legacyStatePath, 'utf8'))
+  } catch (err) {
+    console.error(`${legacyStatePath} cannot be read (${err.message}).\n` +
+      'It is the history of the site this seeder published, so it is not touched. ' +
+      'Repair it, or move it aside if you mean to start over.')
+    process.exit(1)
+  }
+
+  const series = state.site ?? null
+  const folder = historyFolderFor(series)
+  if (!folder) {
+    console.error(`${legacyStatePath} does not say which site it belongs to, ` +
+      `or names one that cannot have a folder (“${series ?? ''}”).\n` +
+      `Move it and ${legacyVersionsPath} into ${join(dataPath, '<site>')}/ ` +
+      'yourself: see "Moving to one folder per site" in the README.')
+    process.exit(1)
+  }
+  refuseAnotherKey(state.key, legacyStatePath)
+
+  const target = join(dataPath, folder)
+  const targetState = join(target, 'versions.json')
+  const targetVersions = join(target, 'versions')
+  if (existsSync(targetState) ||
+      (existsSync(legacyVersionsPath) && existsSync(targetVersions))) {
+    console.error(`Both ${legacyStatePath} and ${target} hold a history of “${series}”. ` +
+      'Neither is touched; keep the one you mean and move the other aside.')
+    process.exit(1)
+  }
+
+  await mkdir(target, { recursive: true })
+  if (existsSync(legacyVersionsPath)) await rename(legacyVersionsPath, targetVersions)
+
+  const versions = (Array.isArray(state.versions) ? state.versions : []).map(version => ({
+    ...version,
+    // Recorded as absolute paths into the old place; now relative to the
+    // site's own folder, so moving the data directory again breaks nothing.
+    dir: isAbsolute(version.dir) ? join('versions', basename(version.dir)) : version.dir
+  }))
+  await writeFile(targetState, JSON.stringify({ ...state, versions }, null, 2) + '\n')
+  await rm(legacyStatePath)
+  console.log(`Moved the history of “${series}” (${versions.length} version` +
+    `${versions.length === 1 ? '' : 's'}) into ${target}. This happens once.\n`)
+}
+
+/**
+ * Refuse to go on under a key other than the one that signed a history.
+ *
+ * Its readers accept a successor only under the key their version declared. A
+ * seeder started with another passphrase would publish versions nobody on the
+ * old ones is ever offered, and say it was doing fine.
+ */
+function refuseAnotherKey (key, where) {
+  if (!key || key === identity?.hex) return
+  console.error(`${where} was signed by the key ${key.slice(0, 16)}…, and ` +
+    (identity ? `this passphrase gives ${identity.hex.slice(0, 16)}….` : 'no passphrase is set.') +
+    '\nPublishing under it would leave every reader of that site on the version ' +
+    'they have, with nobody able to tell them about another. Start with the ' +
+    'passphrase that signed it, or move its history aside if you mean to start over.')
   process.exit(1)
 }
 
-report()
-startStatusServer()
-startHeartbeat()
-startWatching()
-startAnnouncing()
-checkReachability()
-
-process.on('SIGINT', () => {
-  console.log('\nStopping.')
-  client.destroy(() => process.exit(0))
-})
-
-/* -------------------------------------------------------------------------- */
-/* Versions                                                                   */
-/* -------------------------------------------------------------------------- */
-
-async function loadState () {
-  try {
-    const state = JSON.parse(await readFile(statePath, 'utf8'))
-    return Array.isArray(state.versions) ? state.versions : []
-  } catch {
-    return [] // no state yet, or unreadable: this run starts the history
+/**
+ * The sites in the content directory: every folder holding an `index.html`.
+ *
+ * A folder's name is its site's series, so it has to be one: no spaces, at
+ * most 64 bytes. Case is folded, which makes `Blog` and `blog` the same series;
+ * two folders that are the same series are neither published, because signing
+ * one as the next version of the other is the trap the series name exists to
+ * prevent.
+ */
+async function siteFolders () {
+  if (oneSite) {
+    return [{ name: legacySiteName, series: legacySeries, folder: contentPath }]
   }
-}
 
-async function saveState () {
-  await mkdir(dataPath, { recursive: true })
-  await writeFile(statePath, JSON.stringify({
-    site: series, siteName, key: identity?.hex ?? null, versions
-  }, null, 2) + '\n')
-}
-
-/** Re-seed everything this seeder published before, from its frozen copy. */
-async function restoreVersions () {
-  const alive = []
-  for (const version of versions) {
-    if (!existsSync(version.dir)) {
-      console.error(`Version ${version.infoHash.slice(0, 8)} is in the state file but ` +
-        `its files are gone (${version.dir}); dropping it.`)
+  const found = new Map()
+  const clashing = new Set()
+  const entries = await readdir(contentPath, { withFileTypes: true })
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory() || skippedWhenWalking(entry.name)) continue
+    const folder = join(contentPath, entry.name)
+    if (!existsSync(join(folder, 'index.html'))) {
+      sayOnce(`no-index:${entry.name}`,
+        `Not a site: ${folder} has no index.html.\n`)
       continue
     }
-    const { torrent, ours } = await seedFrom(version.dir)
-    if (!ours) {
-      // Two entries in the state file that hash the same. One torrent serves
-      // both, and the history keeps the first.
-      console.error(`Version ${version.infoHash.slice(0, 8)} holds the same bytes as a ` +
-        'version already restored; keeping one of them.')
-      continue
-    }
+    let series
     try {
-      await verifyReadable(torrent)
+      series = normalizeSite(entry.name)
     } catch (err) {
-      console.error(`Version ${version.infoHash.slice(0, 8)} cannot be read from disk ` +
-        `(${err.message}); dropping it.`)
-      torrent.destroy()
+      sayOnce(`bad-name:${entry.name}`, `Not published: “${entry.name}” — ${err.message}.\n`)
       continue
     }
-    if (torrent.infoHash !== version.infoHash) {
-      // Content under a version directory is supposed to be frozen. If it is
-      // not, this is no longer the version it claims to be, and seeding it
-      // under the old magnet would serve different bytes at a verified address.
-      console.error(`Version ${version.infoHash.slice(0, 8)} no longer hashes to itself ` +
-        `(${version.dir} has been modified); dropping it.`)
-      torrent.destroy()
+    if (!historyFolderFor(series)) {
+      sayOnce(`reserved:${entry.name}`, `Not published: “${entry.name}” is a name ` +
+        'this seeder keeps for itself. Call the folder something else.\n')
       continue
     }
-    seeding.set(torrent.infoHash, torrent)
-    watchTrackerReplies(torrent)
-    alive.push(version)
+    if (found.has(series)) clashing.add(series)
+    else found.set(series, { name: entry.name, series, folder })
   }
-  versions = alive
+
+  for (const series of clashing) {
+    found.delete(series)
+    sayOnce(`clash:${series}`, 'Not published: more than one folder is the site ' +
+      `“${series}” (names are compared without case). Rename one of them.\n`)
+  }
+  return [...found.values()]
 }
 
-/**
- * Freeze the live folder as a new version, if it differs from the newest one.
- *
- * The copy is what gets seeded, never the folder itself. A magnet must keep
- * meaning the same bytes forever, and a folder somebody can edit cannot promise
- * that — the previous design re-hashed the live folder on every boot and handed
- * out a different magnet whenever anything had changed underneath it.
- */
-async function checkForNewVersion ({ firstRun = false } = {}) {
-  const seq = Date.now()
-  const staging = join(versionsPath, String(seq))
-
-  await mkdir(versionsPath, { recursive: true })
-  await rm(staging, { recursive: true, force: true })
-
-  // The directory is named after the site, and the torrent takes its name from
-  // the directory. Overriding `name` instead looks equivalent and is not: the
-  // torrent is built correctly, because create-torrent reads the real files
-  // while hashing, but every read *after* that resolves to
-  // `<parent>/<name>/…`, which does not exist. The seeder then reports itself
-  // complete — the piece map is in memory — while serving nothing but ENOENT.
-  // Peers fail the hash check and re-request forever, so upload climbs, the
-  // logs look healthy, and the site never loads.
-  await cp(contentPath, join(staging, siteName), { recursive: true })
-  await declareIdentity(join(staging, siteName))
-  await signContent(join(staging, siteName))
-
-  const { torrent, ours } = await seedFrom(staging)
-
-  // Only what this call created may be destroyed. When the folder is unchanged
-  // — the common case on every restart — `torrent` is the live seed of the
-  // newest version, and throwing it away takes the site off the swarm.
-  const release = () => { if (ours) torrent.destroy() }
-
-  try {
-    await verifyReadable(torrent)
-  } catch (err) {
-    // Refusing is the point. Announcing a torrent whose bytes cannot be read
-    // is worse than publishing nothing: peers connect, fail, and retry.
-    console.error(`Refusing to publish: the copy in ${staging} cannot be read ` +
-      `back (${err.message}).`)
-    release()
-    await rm(staging, { recursive: true, force: true })
-    return null
-  }
-  const newest = versions[versions.length - 1]
-
-  if (newest && torrent.infoHash === newest.infoHash) {
-    // Same bytes. Mtimes move for all sorts of reasons that are not edits.
-    release()
-    await rm(staging, { recursive: true, force: true })
-    return null
-  }
-
-  if (seeding.has(torrent.infoHash)) {
-    // Reverted to an older version. It is already being seeded, and re-adding
-    // it would be a duplicate; the history is what it is.
-    console.log(`The folder now matches version ${torrent.infoHash.slice(0, 8)}, ` +
-      'which is already being seeded. Nothing new to publish.')
-    release()
-    await rm(staging, { recursive: true, force: true })
-    return null
-  }
-
-  seeding.set(torrent.infoHash, torrent)
-  watchTrackerReplies(torrent)
-  versions.push({ seq, infoHash: torrent.infoHash, dir: staging, createdAt: seq })
-  await saveState()
-
-  if (!firstRun) {
-    console.log(`\n${new Date().toISOString().slice(0, 19)}Z  the folder changed — ` +
-      `published ${torrent.infoHash}`)
-    console.log(`  ${magnetFor(torrent)}`)
-  }
-
-  await refreshOffers()
-  await pruneOldVersions()
-  return torrent
-}
-
-/**
- * Put the key in the folder, so the site names its own author.
- *
- * A folder that already carries a `spore.pub` is left exactly as it is: the
- * operator may be re-seeding somebody else's site, or deliberately shipping a
- * key other than this one, and overwriting it would change who the site says
- * it belongs to without saying so.
- */
-async function declareIdentity (dir) {
-  if (!identity) return
-  const target = join(dir, 'spore.pub')
-  if (existsSync(target)) return
-  await writeFile(target, formatSporePub(identity.hex, claimedName, series))
-}
-
-/**
- * Sign every file in the site, so that declaring a key stops being free.
- *
- * Without this, anyone can copy a `spore.pub` into a folder of their own text
- * and publish: the site declares a real key, a reader checking the fingerprint
- * against the real person's gets a match, and nothing anywhere says otherwise.
- * They still cannot sign a successor, so they cannot move that person's
- * readers, but they can put words under their name.
- *
- * `spore.sig` closes it. It lists every other file with the SHA-256 of its
- * bytes and signs the list, so altering, adding or removing anything breaks
- * verification. Paths are relative to the site root rather than to the torrent,
- * because the torrent's name is metadata and renaming a site should not
- * invalidate its signature.
- */
-async function signContent (dir) {
-  if (!identity) return
-
-  const files = []
-  const walk = async current => {
-    for (const entry of await readdir(current, { withFileTypes: true })) {
-      // Exactly what create-torrent skips while walking this same directory:
-      // every hidden entry and every name on the junk list, directories
-      // included. It does this whether or not it is asked to — `filterJunkFiles`
-      // only reaches a list of files, never a path — so hashing one of these
-      // here put a file in the signature that was never in the torrent, and
-      // every reader was told the site had been altered. Any directory that has
-      // been opened in the Finder has a `.DS_Store` in it.
-      if (skippedWhenWalking(entry.name)) continue
-
-      const full = join(current, entry.name)
-      if (entry.isDirectory()) await walk(full)
-      else if (entry.isFile()) {
-        const path = relative(dir, full).split(sep).join('/')
-        if (path === SIGNATURE_FILE) continue
-
-        // A Blob over the file rather than its bytes, so `manifestEntries`
-        // reads it a chunk at a time and a film is described without a film
-        // ever being in memory. There is no size this refuses: that limit was
-        // the absence of a streaming digest, and there is one now.
-        files.push({ path, bytes: await openAsBlob(full) })
+/** Every history in the data directory, whether or not its folder is still here. */
+async function historiesOnDisk ({ quiet = false } = {}) {
+  const found = []
+  for (const entry of await readdir(dataPath, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const path = join(dataPath, entry.name, 'versions.json')
+    if (!existsSync(path)) continue
+    let state
+    try {
+      state = JSON.parse(await readFile(path, 'utf8'))
+    } catch (err) {
+      if (!quiet) {
+        console.error(`${path} cannot be read (${err.message}); its site is not seeded.\n`)
       }
+      continue
     }
+    if (historyFolderFor(state.site) !== entry.name) {
+      if (!quiet) {
+        console.error(`${path} is the history of “${state.site ?? ''}”, which does not ` +
+          `belong in ${entry.name}/; it is not seeded.\n`)
+      }
+      continue
+    }
+    found.push({ series: state.site, name: state.siteName ?? state.site })
   }
-  await walk(dir)
-
-  const entries = await manifestEntries(files)
-  const contents = await signManifest(identity.privateKey, {
-    key: identity.hex, site: series, entries
-  })
-  await writeFile(join(dir, SIGNATURE_FILE), contents)
+  return found
 }
 
-/**
- * Offer the newest version to everyone still on an older one.
- *
- * This is the only reason old versions are kept. The record is a BEP 44 mutable
- * item — the same bytes a DHT-capable client would resolve through BEP 46 — and
- * it reaches a browser over the wire because a browser cannot speak UDP.
- */
-async function refreshOffers () {
-  if (versions.length < 2) return
-  if (!identity) {
-    // Said once, where it matters: without a key there is nothing to sign an
-    // offer with, so the old versions are seeded and permanently orphaned.
-    console.log(`${versions.length - 1} older version` +
-      `${versions.length === 2 ? '' : 's'} will never hear about the newest: ` +
-      'no passphrase, so no key to sign an offer with.\n')
-    return
+/** The one folder inside a version directory: the site, named as it was then. */
+async function soleFolder (dir) {
+  const inside = (await readdir(dir, { withFileTypes: true }))
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
+  if (inside.length !== 1) throw new Error(`expected one folder in ${dir}, found ${inside.length}`)
+  return inside[0].name
+}
+
+/* -------------------------------------------------------------------------- */
+/* A site, and every version of it                                            */
+/* -------------------------------------------------------------------------- */
+
+class Site {
+  /** @param {{name: string, series: string, folder: string|null}} found */
+  constructor ({ name, series, folder }) {
+    this.name = name
+    this.series = series
+    /** Where it is edited; null once the folder is gone and only history is left. */
+    this.folder = folder
+    this.dataDir = join(dataPath, historyFolderFor(series))
+    this.versionsDir = join(this.dataDir, 'versions')
+    this.statePath = join(this.dataDir, 'versions.json')
+    /** @type {{seq: number, infoHash: string, dir: string, name: string|null, createdAt: number}[]} */
+    this.versions = []
+    /** Watchers offering the newest record on older swarms; held so they live. */
+    this.announcing = []
   }
 
-  const newest = versions[versions.length - 1]
-  const record = await signUpdate(
-    identity.privateKey, identity.publicKey, newest.infoHash, newest.seq, saltFor(series))
+  get newest () { return this.versions[this.versions.length - 1] }
 
-  // Attachments are per wire and cannot be removed, so stale watchers on older
-  // swarms are dropped and rebuilt rather than left offering a superseded
-  // version alongside the current one.
-  while (announcing.length > 0) announcing.pop()()
-
-  for (const version of versions.slice(0, -1)) {
-    const torrent = seeding.get(version.infoHash)
-    if (!torrent) continue
-
-    announcing.push(watchForUpdates(torrent, {
-      publicKey: () => identity.publicKey,
-      salt: () => saltFor(series),
-      offer: () => record,
-      currentInfoHash: () => torrent.infoHash,
-      onUpdate: () => {}
+  async load () {
+    let state
+    try {
+      state = JSON.parse(await readFile(this.statePath, 'utf8'))
+    } catch {
+      return // no state yet, or unreadable: this run starts the history
+    }
+    refuseAnotherKey(state.key, this.statePath)
+    this.versions = (Array.isArray(state.versions) ? state.versions : []).map(version => ({
+      ...version,
+      // Relative to this site's folder. Older files recorded absolute paths,
+      // which still work where they are; moved by hand, they are found under
+      // this folder by their number.
+      dir: !isAbsolute(version.dir)
+        ? join(this.dataDir, version.dir)
+        : existsSync(version.dir) ? version.dir : join(this.versionsDir, basename(version.dir)),
+      name: version.name ?? null
     }))
   }
 
-  console.log(`Offering ${newest.infoHash.slice(0, 8)} to readers of ` +
-    `${announcing.length} older version${announcing.length === 1 ? '' : 's'}.\n`)
-}
-
-/** Old versions cost a full copy of the site each, so the history is bounded. */
-async function pruneOldVersions () {
-  while (versions.length > keepVersions) {
-    const oldest = versions.shift()
-    seeding.get(oldest.infoHash)?.destroy()
-    seeding.delete(oldest.infoHash)
-    await rm(oldest.dir, { recursive: true, force: true })
-    console.log(`Stopped seeding version ${oldest.infoHash.slice(0, 8)} ` +
-      `(keeping the newest ${keepVersions}).`)
+  async save () {
+    await mkdir(this.dataDir, { recursive: true })
+    await writeFile(this.statePath, JSON.stringify({
+      site: this.series,
+      siteName: this.name,
+      key: identity?.hex ?? null,
+      versions: this.versions.map(version => ({
+        ...version, dir: relative(this.dataDir, version.dir).split(sep).join('/')
+      }))
+    }, null, 2) + '\n')
   }
-  await saveState()
+
+  /** Re-seed everything this seeder published before, from its frozen copy. */
+  async restore () {
+    const alive = []
+    for (const version of this.versions) {
+      if (!existsSync(version.dir)) {
+        console.error(`Version ${version.infoHash.slice(0, 8)} of “${this.name}” is in the ` +
+          `state file but its files are gone (${version.dir}); dropping it.`)
+        continue
+      }
+      let found
+      try {
+        found = await seedFrom(version.dir, version.name ?? await soleFolder(version.dir))
+      } catch (err) {
+        console.error(`Version ${version.infoHash.slice(0, 8)} of “${this.name}” cannot ` +
+          `be seeded (${err.message}); dropping it.`)
+        continue
+      }
+      const { torrent, ours } = found
+      if (!ours) {
+        // Two entries that hash the same. One torrent serves both, and the
+        // history keeps the first.
+        console.error(`Version ${version.infoHash.slice(0, 8)} holds the same bytes as a ` +
+          'version already restored; keeping one of them.')
+        continue
+      }
+      try {
+        await verifyReadable(torrent)
+      } catch (err) {
+        console.error(`Version ${version.infoHash.slice(0, 8)} cannot be read from disk ` +
+          `(${err.message}); dropping it.`)
+        torrent.destroy()
+        continue
+      }
+      if (torrent.infoHash !== version.infoHash) {
+        // Content under a version directory is supposed to be frozen. If it is
+        // not, this is no longer the version it claims to be, and seeding it
+        // under the old magnet would serve different bytes at a verified address.
+        console.error(`Version ${version.infoHash.slice(0, 8)} no longer hashes to itself ` +
+          `(${version.dir} has been modified); dropping it.`)
+        torrent.destroy()
+        continue
+      }
+      seeding.set(torrent.infoHash, torrent)
+      watchTrackerReplies(torrent)
+      alive.push(version)
+    }
+    this.versions = alive
+  }
+
+  /**
+   * Freeze the live folder as a new version, if it differs from the newest one.
+   *
+   * The copy is what gets seeded, never the folder itself. A magnet must keep
+   * meaning the same bytes forever, and a folder somebody can edit cannot
+   * promise that — the previous design re-hashed the live folder on every boot
+   * and handed out a different magnet whenever anything had changed underneath it.
+   */
+  async publish ({ firstRun = false } = {}) {
+    const seq = Date.now()
+    const staging = join(this.versionsDir, String(seq))
+
+    await mkdir(this.versionsDir, { recursive: true })
+    await rm(staging, { recursive: true, force: true })
+
+    // The directory is named after the site, and the torrent takes its name
+    // from the directory. Overriding `name` instead looks equivalent and is
+    // not: the torrent is built correctly, because create-torrent reads the
+    // real files while hashing, but every read *after* that resolves to
+    // `<parent>/<name>/…`, which does not exist. The seeder then reports itself
+    // complete — the piece map is in memory — while serving nothing but ENOENT.
+    // Peers fail the hash check and re-request forever, so upload climbs, the
+    // logs look healthy, and the site never loads.
+    await cp(this.folder, join(staging, this.name), {
+      recursive: true,
+      // The one-site layout's half-finished move, should one be in progress.
+      filter: source => basename(source) !== MOVING
+    })
+    await this.declareIdentity(join(staging, this.name))
+    await this.signContent(join(staging, this.name))
+
+    const { torrent, ours } = await seedFrom(staging, this.name)
+
+    // Only what this call created may be destroyed. When the folder is
+    // unchanged — the common case on every restart — `torrent` is the live seed
+    // of the newest version, and throwing it away takes the site off the swarm.
+    const release = () => { if (ours) torrent.destroy() }
+
+    try {
+      await verifyReadable(torrent)
+    } catch (err) {
+      // Refusing is the point. Announcing a torrent whose bytes cannot be read
+      // is worse than publishing nothing: peers connect, fail, and retry.
+      console.error(`Refusing to publish: the copy in ${staging} cannot be read ` +
+        `back (${err.message}).`)
+      release()
+      await rm(staging, { recursive: true, force: true })
+      return null
+    }
+    const newest = this.newest
+
+    if (newest && torrent.infoHash === newest.infoHash) {
+      // Same bytes. Mtimes move for all sorts of reasons that are not edits.
+      release()
+      await rm(staging, { recursive: true, force: true })
+      return null
+    }
+
+    if (seeding.has(torrent.infoHash)) {
+      // Reverted to an older version. It is already being seeded, and re-adding
+      // it would be a duplicate; the history is what it is.
+      console.log(`“${this.name}” now matches version ${torrent.infoHash.slice(0, 8)}, ` +
+        'which is already being seeded. Nothing new to publish.')
+      release()
+      await rm(staging, { recursive: true, force: true })
+      return null
+    }
+
+    seeding.set(torrent.infoHash, torrent)
+    watchTrackerReplies(torrent)
+    this.versions.push({ seq, infoHash: torrent.infoHash, dir: staging, name: this.name, createdAt: seq })
+    await this.save()
+
+    if (!firstRun) {
+      console.log(`\n${new Date().toISOString().slice(0, 19)}Z  “${this.name}” changed — ` +
+        `published ${torrent.infoHash}`)
+      console.log(`  ${magnetFor(torrent)}`)
+    }
+
+    await this.refreshOffers()
+    await this.prune()
+    return torrent
+  }
+
+  /**
+   * Put the key in the folder, so the site names its own author.
+   *
+   * A folder that already carries a `spore.pub` is left exactly as it is: the
+   * operator may be re-seeding somebody else's site, or deliberately shipping a
+   * key other than this one, and overwriting it would change who the site says
+   * it belongs to without saying so.
+   */
+  async declareIdentity (dir) {
+    if (!identity) return
+    const target = join(dir, 'spore.pub')
+    if (existsSync(target)) return
+    await writeFile(target, formatSporePub(identity.hex, claimedName, this.series))
+  }
+
+  /**
+   * Sign every file in the site, so that declaring a key stops being free.
+   *
+   * Without this, anyone can copy a `spore.pub` into a folder of their own text
+   * and publish: the site declares a real key, a reader checking the
+   * fingerprint against the real person's gets a match, and nothing anywhere
+   * says otherwise. They still cannot sign a successor, so they cannot move
+   * that person's readers, but they can put words under their name.
+   *
+   * `spore.sig` closes it. It lists every other file with the SHA-256 of its
+   * bytes and signs the list, so altering, adding or removing anything breaks
+   * verification. Paths are relative to the site root rather than to the
+   * torrent, because the torrent's name is metadata and renaming a site should
+   * not invalidate its signature.
+   */
+  async signContent (dir) {
+    if (!identity) return
+
+    const files = []
+    const walk = async current => {
+      for (const entry of await readdir(current, { withFileTypes: true })) {
+        // Exactly what create-torrent skips while walking this same directory:
+        // every hidden entry and every name on the junk list, directories
+        // included. It does this whether or not it is asked to —
+        // `filterJunkFiles` only reaches a list of files, never a path — so
+        // hashing one of these here put a file in the signature that was never
+        // in the torrent, and every reader was told the site had been altered.
+        // Any directory that has been opened in the Finder has a `.DS_Store`.
+        if (skippedWhenWalking(entry.name)) continue
+
+        const full = join(current, entry.name)
+        if (entry.isDirectory()) await walk(full)
+        else if (entry.isFile()) {
+          const path = relative(dir, full).split(sep).join('/')
+          if (path === SIGNATURE_FILE) continue
+
+          // A Blob over the file rather than its bytes, so `manifestEntries`
+          // reads it a chunk at a time and a film is described without a film
+          // ever being in memory.
+          files.push({ path, bytes: await openAsBlob(full) })
+        }
+      }
+    }
+    await walk(dir)
+
+    const entries = await manifestEntries(files)
+    const contents = await signManifest(identity.privateKey, {
+      key: identity.hex, site: this.series, entries
+    })
+    await writeFile(join(dir, SIGNATURE_FILE), contents)
+  }
+
+  /**
+   * Offer the newest version to everyone still on an older one.
+   *
+   * This is the only reason old versions are kept. The record is a BEP 44
+   * mutable item — the same bytes a DHT-capable client would resolve through
+   * BEP 46 — and it reaches a browser over the wire because a browser cannot
+   * speak UDP. It is salted with this site's series, so readers of one site
+   * are never offered another.
+   */
+  async refreshOffers () {
+    if (this.versions.length < 2) return
+    if (!identity) {
+      // Said once, where it matters: without a key there is nothing to sign an
+      // offer with, so the old versions are seeded and permanently orphaned.
+      console.log(`${this.versions.length - 1} older version` +
+        `${this.versions.length === 2 ? '' : 's'} of “${this.name}” will never hear ` +
+        'about the newest: no passphrase, so no key to sign an offer with.\n')
+      return
+    }
+
+    const newest = this.newest
+    const record = await signUpdate(
+      identity.privateKey, identity.publicKey, newest.infoHash, newest.seq, saltFor(this.series))
+
+    // Attachments are per wire and cannot be removed, so stale watchers on
+    // older swarms are dropped and rebuilt rather than left offering a
+    // superseded version alongside the current one.
+    while (this.announcing.length > 0) this.announcing.pop()()
+
+    for (const version of this.versions.slice(0, -1)) {
+      const torrent = seeding.get(version.infoHash)
+      if (!torrent) continue
+
+      this.announcing.push(watchForUpdates(torrent, {
+        publicKey: () => identity.publicKey,
+        salt: () => saltFor(this.series),
+        offer: () => record,
+        currentInfoHash: () => torrent.infoHash,
+        onUpdate: () => {}
+      }))
+    }
+
+    console.log(`Offering ${newest.infoHash.slice(0, 8)} to readers of ` +
+      `${this.announcing.length} older version${this.announcing.length === 1 ? '' : 's'}` +
+      ` of “${this.name}”.\n`)
+  }
+
+  /** Old versions cost a full copy of the site each, so the history is bounded. */
+  async prune () {
+    while (this.versions.length > keepVersions) {
+      const oldest = this.versions.shift()
+      seeding.get(oldest.infoHash)?.destroy()
+      seeding.delete(oldest.infoHash)
+      await rm(oldest.dir, { recursive: true, force: true })
+      console.log(`Stopped seeding version ${oldest.infoHash.slice(0, 8)} of “${this.name}” ` +
+        `(keeping the newest ${keepVersions}).`)
+    }
+    await this.save()
+  }
+
+  report () {
+    if (this.versions.length === 0) {
+      console.log(`\n“${this.name}”: nothing published yet.\n`)
+      return
+    }
+    const newest = seeding.get(this.newest.infoHash)
+    console.log(`\nSeeding “${this.name}” — ${this.versions.length} version` +
+      `${this.versions.length === 1 ? '' : 's'}, newest is ${newest.files.length} files, ` +
+      `${format(newest.length)}`)
+    if (this.series) console.log(`Site (series): ${this.series}`)
+    if (!this.folder) {
+      console.log('Its folder is gone, so nothing new is published; its history is ' +
+        `seeded until ${this.dataDir} is deleted.`)
+    }
+    console.log(`\n  ${magnetFor(newest)}\n`)
+    listFiles(newest)
+    console.log('Open it with any Spore gate by putting that magnet in the fragment:')
+    console.log(`  https://<your-gate>/#${magnetFor(newest)}\n`)
+
+    if (this.versions.length > 1) {
+      console.log('Still seeding, so readers on them can be offered the newest:')
+      for (const version of this.versions.slice(0, -1)) {
+        console.log(`  ${version.infoHash}  ${new Date(version.createdAt).toISOString().slice(0, 19)}`)
+      }
+      console.log()
+    }
+
+    if (!identity && this.versions.length > 1) {
+      console.log('Nobody will be told about the newer versions: without a passphrase\n' +
+        'there is no key to sign a successor with.\n')
+    }
+  }
+
+  status () {
+    const newest = this.newest
+    return {
+      site: this.series,
+      name: this.name,
+      // Whether its folder is still there to be published from.
+      publishing: Boolean(this.folder) && existsSync(join(this.folder, 'index.html')),
+      current: newest?.infoHash ?? null,
+      magnetURI: newest ? magnetFor(seeding.get(newest.infoHash)) : null,
+      // How many older swarms are being told about the newest version. Zero
+      // with more than one version means readers on an old magnet are stranded.
+      offering: this.announcing.length,
+      versions: this.versions.map(version => {
+        const torrent = seeding.get(version.infoHash)
+        return {
+          infoHash: version.infoHash,
+          seq: version.seq,
+          publishedAt: new Date(version.createdAt).toISOString(),
+          complete: torrent ? torrent.progress === 1 && torrent.files.length > 0 : false,
+          files: torrent?.files.length ?? 0,
+          peers: torrent?.numPeers ?? 0
+        }
+      })
+    }
+  }
 }
 
 /**
@@ -557,12 +969,12 @@ async function pruneOldVersions () {
  * `ours` is the thing that was missing: only the caller that made a torrent
  * may destroy it.
  */
-function seedFrom (dir) {
+function seedFrom (dir, name) {
   return new Promise((resolve_, reject) => {
     try {
-      // No `name` option: see checkForNewVersion. The name comes from the
-      // directory, which is why the directory is named after the site.
-      client.seed(join(dir, siteName), { announceList }, torrent => {
+      // No `name` option: see Site.publish. The name comes from the directory,
+      // which is why the directory is named after the site.
+      client.seed(join(dir, name), { announceList }, torrent => {
         resolve_({ torrent, ours: !seeding.has(torrent.infoHash) })
       })
     } catch (err) {
@@ -570,6 +982,60 @@ function seedFrom (dir) {
     }
   })
 }
+
+/* -------------------------------------------------------------------------- */
+/* Starting                                                                   */
+/* -------------------------------------------------------------------------- */
+
+// Here, below `class Site`, because a class is not hoisted: constructing one
+// above its declaration is a ReferenceError at startup.
+await gatherOneSite()
+await adoptOneSiteHistory()
+
+for (const found of await siteFolders()) sites.set(found.series, new Site(found))
+// A history with no folder any more is still seeded: its magnets were given
+// out, and readers on them can still be told about its newest version.
+for (const kept of await historiesOnDisk()) {
+  if (!sites.has(kept.series)) sites.set(kept.series, new Site({ ...kept, folder: null }))
+}
+
+if (sites.size === 0) {
+  console.error(`No site in ${contentPath}. Put each site in a folder of its own, ` +
+    `named after it —\n  ${join(contentPath, 'blog', 'index.html')}\n` +
+    'or one site\'s files directly in it.')
+  process.exit(1)
+}
+
+for (const site of sites.values()) {
+  await site.load()
+  await site.restore()
+  const published = site.folder ? await site.publish({ firstRun: true }) : null
+  // Offers are attached here, not only where a version is published. The
+  // publish path returns early whenever the folder is unchanged — which is
+  // every restart that is not also an edit, so the overwhelmingly common one —
+  // and it used to take `refreshOffers` with it. The seeder then held every old
+  // version and told nobody about the new one: a reader opening last week's
+  // magnet was met by a peer that had the successor in memory and never
+  // mentioned it.
+  if (!published) await site.refreshOffers()
+}
+
+if ([...sites.values()].every(site => site.versions.length === 0)) {
+  console.error('Nothing could be published. Are the folders empty?')
+  process.exit(1)
+}
+
+report()
+startStatusServer()
+startHeartbeat()
+startWatching()
+startAnnouncing()
+checkReachability()
+
+process.on('SIGINT', () => {
+  console.log('\nStopping.')
+  client.destroy(() => process.exit(0))
+})
 
 /**
  * Read every file back before announcing it.
@@ -633,31 +1099,10 @@ function listFiles (torrent) {
 /* -------------------------------------------------------------------------- */
 
 function report () {
-  const newest = seeding.get(versions[versions.length - 1].infoHash)
-  console.log(`\nSeeding “${siteName}” — ${versions.length} version` +
-    `${versions.length === 1 ? '' : 's'}, newest is ${newest.files.length} files, ` +
-    `${format(newest.length)}`)
-  if (series) console.log(`Site (series): ${series}`)
-  console.log(`\n  ${magnetFor(newest)}\n`)
-  listFiles(newest)
-  console.log('Open it with any Spore gate by putting that magnet in the fragment:')
-  console.log(`  https://<your-gate>/#${magnetFor(newest)}\n`)
-
-  if (versions.length > 1) {
-    console.log('Still seeding, so readers on them can be offered the newest:')
-    for (const version of versions.slice(0, -1)) {
-      console.log(`  ${version.infoHash}  ${new Date(version.createdAt).toISOString().slice(0, 19)}`)
-    }
-    console.log()
-  }
-
-  if (!identity && versions.length > 1) {
-    console.log('Nobody will be told about the newer versions: without a passphrase\n' +
-      'there is no key to sign a successor with.\n')
-  }
+  for (const site of sites.values()) site.report()
   console.log(`Clock: ${new Date().toISOString()} (UTC — versions are numbered by it, ` +
-  'so a server whose clock is genuinely wrong will number them wrong).')
-console.log('Leave this running. Ctrl+C stops seeding.\n')
+    'so a server whose clock is genuinely wrong will number them wrong).')
+  console.log('Leave this running. Ctrl+C stops seeding.\n')
 }
 
 /**
@@ -724,20 +1169,23 @@ function startHeartbeat () {
 }
 
 function heartbeat () {
-  const peers = [...seeding.values()].reduce((n, t) => n + t.numPeers, 0)
-  const uploaded = [...seeding.values()].reduce((n, t) => n + t.uploaded, 0)
-  const incomplete = [...seeding.values()].filter(t => t.progress < 1).length
+  const torrents = [...seeding.values()]
+  const peers = torrents.reduce((n, t) => n + t.numPeers, 0)
+  const uploaded = torrents.reduce((n, t) => n + t.uploaded, 0)
+  const incomplete = torrents.filter(t => t.progress < 1).length
   // A torrent with no files is not incomplete, it is gone: `progress` on a
   // destroyed torrent still reads as finished, which is how this went unnoticed.
-  const empty = [...seeding.values()].filter(t => t.files.length === 0).length
-  const files = [...seeding.values()].reduce((n, t) => n + t.files.length, 0)
+  const empty = torrents.filter(t => t.files.length === 0).length
+  const files = torrents.reduce((n, t) => n + t.files.length, 0)
+  const versions = [...sites.values()].reduce((n, site) => n + site.versions.length, 0)
 
   // Marked UTC, because it is. A container with no TZ logs in UTC while the
   // person reading the logs is somewhere else, and an unlabelled clock two
   // hours off their own reads as a broken server — which sends them looking
   // for a fault that is not there.
   return `${new Date().toISOString().slice(11, 19)}Z ` +
-    `${versions.length} version${versions.length === 1 ? '' : 's'}  ` +
+    (sites.size > 1 ? `${sites.size} sites  ` : '') +
+    `${versions} version${versions === 1 ? '' : 's'}  ` +
     `${files} file${files === 1 ? '' : 's'}  ` +
     `${peers} peer${peers === 1 ? '' : 's'}  ↑ ${format(uploaded)}` +
     (empty ? `  NOT SERVING ${empty} — those magnets are published and answer nothing` : '') +
@@ -765,21 +1213,29 @@ function trackersSilent () {
  * way, so it is both reported and folded into `complete`.
  */
 function status () {
-  const newest = versions[versions.length - 1]
+  const torrents = [...seeding.values()]
+  const list = [...sites.values()].map(site => site.status())
   return {
-    site: series,
-    name: siteName,
+    // A seeder holding one site also answers as it always did, so a monitor
+    // written for it keeps reading the same fields.
+    ...(list.length === 1
+      ? {
+          site: list[0].site,
+          name: list[0].name,
+          current: list[0].current,
+          magnetURI: list[0].magnetURI,
+          offering: list[0].offering,
+          versions: list[0].versions
+        }
+      : {}),
     key: identity?.hex ?? null,
     signed: Boolean(identity),
-    current: newest?.infoHash ?? null,
-    magnetURI: newest ? magnetFor(seeding.get(newest.infoHash)) : null,
-    complete: [...seeding.values()].every(t => t.progress === 1 && t.files.length > 0),
-    files: [...seeding.values()].reduce((n, t) => n + t.files.length, 0),
-    // How many older swarms are being told about the newest version. Zero with
-    // more than one version means readers on an old magnet are stranded.
-    offering: announcing.length,
-    peers: [...seeding.values()].reduce((n, t) => n + t.numPeers, 0),
-    uploaded: [...seeding.values()].reduce((n, t) => n + t.uploaded, 0),
+    // Every version of every site verifies, and every site has one to serve.
+    complete: torrents.every(t => t.progress === 1 && t.files.length > 0) &&
+      list.every(site => site.versions.length > 0),
+    files: torrents.reduce((n, t) => n + t.files.length, 0),
+    peers: torrents.reduce((n, t) => n + t.numPeers, 0),
+    uploaded: torrents.reduce((n, t) => n + t.uploaded, 0),
     uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
     // Whether this seeder can still be *found*, which peer counts cannot say.
     lastAnnounceAt: lastAnnounceAt ? new Date(lastAnnounceAt).toISOString() : null,
@@ -788,17 +1244,7 @@ function status () {
       ? Math.round((Date.now() - lastTrackerReplyAt) / 1000)
       : null,
     lastAnnounceError,
-    versions: versions.map(version => {
-      const torrent = seeding.get(version.infoHash)
-      return {
-        infoHash: version.infoHash,
-        seq: version.seq,
-        publishedAt: new Date(version.createdAt).toISOString(),
-        complete: torrent ? torrent.progress === 1 && torrent.files.length > 0 : false,
-        files: torrent?.files.length ?? 0,
-        peers: torrent?.numPeers ?? 0
-      }
-    })
+    sites: list
   }
 }
 
@@ -839,39 +1285,91 @@ function startStatusServer () {
 /* -------------------------------------------------------------------------- */
 
 /**
- * Poll a cheap signature of the tree rather than watching it.
+ * Poll a cheap signature of each tree rather than watching it.
  *
  * `fs.watch` fires several times for one save, differs across platforms, and
  * misses changes made by replacing a mount. Comparing sizes and mtimes costs a
  * `stat` per file every half minute and cannot be fooled into missing an edit
  * that a full re-hash would have caught — the re-hash still happens, this only
  * decides when to bother.
+ *
+ * The same pass looks for folders that were not there before: a new site is
+ * published without a restart. A folder that has gone is left alone, and its
+ * history is still seeded.
  */
 function startWatching () {
   if (!watchSeconds) {
     return console.log('Not watching for edits (SPORE_WATCH_SECONDS=0).\n')
   }
 
-  let previous = null
+  const previous = new Map()
   let busy = false
+
+  const look = async (site, publish) => {
+    if (!site.folder) return
+    if (!existsSync(join(site.folder, 'index.html'))) {
+      sayOnce(`gone:${site.series}:${site.folder}`, `${site.folder} is gone or has no ` +
+        `index.html: nothing new is published for “${site.name}”, and what it ` +
+        'already published is still seeded.\n')
+      return
+    }
+    said.delete(`gone:${site.series}:${site.folder}`)
+    const now = await contentSignature(site.folder)
+    const before = previous.get(site.series)
+    if (publish && before !== undefined && now !== before) await site.publish()
+    previous.set(site.series, now)
+  }
 
   const tick = async () => {
     if (busy) return
     busy = true
     try {
-      const now = await contentSignature(contentPath)
-      if (previous !== null && now !== previous) await checkForNewVersion()
-      previous = now
+      if (!oneSite) await welcomeNewFolders()
+      for (const site of sites.values()) {
+        try {
+          await look(site, true)
+        } catch (err) {
+          console.error(`Could not check “${site.name}” for changes:`, err.message)
+        }
+      }
     } catch (err) {
-      console.error('Could not check the folder for changes:', err.message)
+      console.error('Could not check the folders for changes:', err.message)
     } finally {
       busy = false
     }
   }
 
-  contentSignature(contentPath).then(signature => { previous = signature })
+  ;(async () => {
+    busy = true
+    for (const site of sites.values()) await look(site, false).catch(() => {})
+    busy = false
+  })()
   setInterval(tick, watchSeconds * 1000).unref?.()
-  console.log(`Watching ${contentPath} every ${watchSeconds}s; edits publish a new version.\n`)
+  console.log(`Watching ${contentPath} every ${watchSeconds}s; edits publish a new version` +
+    (oneSite ? '.\n' : ', and a new folder is a new site.\n'))
+}
+
+/** Publish the folders that have appeared since the last look. */
+async function welcomeNewFolders () {
+  for (const found of await siteFolders()) {
+    const known = sites.get(found.series)
+    if (known) {
+      // A folder put back after it had gone: publishing resumes from it.
+      if (!known.folder) {
+        known.folder = found.folder
+        known.name = found.name
+        console.log(`“${found.name}” is back; edits to it publish again.\n`)
+      }
+      continue
+    }
+    const site = new Site(found)
+    sites.set(found.series, site)
+    await site.load()
+    await site.restore()
+    if (!await site.publish({ firstRun: true })) await site.refreshOffers()
+    console.log(`\nA new folder: ${found.folder}.`)
+    site.report()
+  }
 }
 
 async function contentSignature (dir) {

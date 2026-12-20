@@ -610,6 +610,12 @@ which is what lets an update reach anyone at all: the record travels between
 peers, so only something still holding the version a reader is on can pass it
 to them.
 
+It holds any number of sites under one key, one per folder, the folder's name
+being the series: each has its own history and its own successors, salted with
+its own name, so the trap described under
+[One key, many sites](#one-key-many-sites) cannot be reached by adding a
+second site to a running seeder.
+
 Two implementation notes that the design above does not imply and that cost real
 time to find:
 
