@@ -6727,6 +6727,30 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
       JSON.stringify(await readdir(join(root, 'named-data'))) === '["folio"]',
     namedStill.out.split('\n').filter(line => /series/.test(line)).join(' | '))
 
+  // A new, unrelated folder named after the series, beside the folder the
+  // site is recorded as published from. The recorded one is the site; the
+  // newcomer is never signed as its next version.
+  await mkdir(join(named, 'folio'))
+  await writeFile(join(named, 'folio', 'index.html'), '<h1>a different site</h1>')
+  const newcomer = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
+  const folioAfterNewcomer = JSON.parse(await readFile(namedStatePath, 'utf8'))
+  check('a folder named after the series does not take over the recorded folder',
+    /Not published: “folio” would be the site “folio”/.test(newcomer.out) &&
+      folioAfterNewcomer.versions.length === 1 && folioAfterNewcomer.folder === 'Portfolio' &&
+      !/Offering/.test(newcomer.out),
+    newcomer.out.split('\n').filter(line => /folio|Offering/.test(line)).slice(0, 3).join(' | '))
+  await rm(join(named, 'folio'), { recursive: true })
+
+  // Its case changed: still the same folder, the same site.
+  await rename(join(named, 'Portfolio'), join(named, 'PORTFOLIO'))
+  const recased = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
+  await rename(join(named, 'PORTFOLIO'), join(named, 'Portfolio'))
+  check('a recorded folder renamed only in case is still that site',
+    /Site \(series\): folio/.test(recased.out) &&
+      JSON.stringify(await readdir(join(root, 'named-data'))) === '["folio"]',
+    `${JSON.stringify(await readdir(join(root, 'named-data')))}; ` +
+      recased.out.split('\n').filter(line => /series/.test(line)).join(' | '))
+
   // Once the site is published from a folder named after its series, its old
   // name is free: a new folder called that is a new site, not its next version.
   await rename(join(named, 'Portfolio'), join(named, 'folio'))

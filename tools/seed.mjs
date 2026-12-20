@@ -38,8 +38,10 @@
  * an author has many sites (spec/mutable-sites.md, "One key, many sites").
  *
  * A content directory with an `index.html` of its own is the layout this tool
- * used before, one site per seeder. It is moved, once, into
- * `/site/<SPORE_SITE_NAME>/`, and the history in `/data` into `/data/<site>/`,
+ * used before, one site per seeder. It is moved, once, into a folder named
+ * after the site (or its series, when the name is not the series), and the
+ * history in `/data` into `/data/<series>/`; the history, not the
+ * environment, says which site it is,
  * so that a second site is one more folder. Mounted read-only, it cannot be
  * moved, and is served as a single site exactly as before.
  *
@@ -66,7 +68,7 @@
  *
  * Only for a content directory in the old one-site layout:
  *
- *   SPORE_SITE_NAME   what that site is called; the folder it is moved into.
+ *   SPORE_SITE_NAME   what that site is called, when nothing is published yet.
  *                     Defaults to the folder name, which under Docker is the
  *                     mount point — so set it.
  *   SPORE_SITE        its series name. Defaults to SPORE_SITE_NAME.
@@ -756,13 +758,24 @@ async function siteFolders () {
   // a new history and leave every reader of the old one behind.
   const histories = await historiesOnDisk()
   const ownHistory = new Set(histories.map(history => history.series))
-  // The folder a history records it is published from is that site, always.
-  // Its recorded name counts only until it has such a folder: after that the
-  // old name is free for another site.
-  const recordedName = new Map(histories
-    .map(history => [history.folder ?? history.name, history.series])
-    .filter(([name, series]) => name && seriesOfName(name) !== series))
-  const byOwnName = new Set()
+  // Which folder is which site, strongest first:
+  //  - the folder a history records it is published from is that site;
+  //  - a folder named after a series is that series;
+  //  - before a history records a folder, one named what it recorded as the
+  //    site's name (SPORE_SITE_NAME, for a seeder moved by hand) is that site.
+  // Names are compared without case, as series are.
+  const fold = name => String(name).normalize('NFC').toLowerCase()
+  const recordedFolder = new Map()
+  const recordedName = new Map()
+  for (const history of histories) {
+    if (history.folder) recordedFolder.set(fold(history.folder), history.series)
+    else if (history.name && seriesOfName(history.name) !== history.series) {
+      recordedName.set(fold(history.name), history.series)
+    }
+  }
+  const RECORDED = 3
+  const OWN = 2
+  const OLD = 1
 
   const found = new Map()
   const clashing = new Set()
@@ -775,22 +788,28 @@ async function siteFolders () {
         `Not a site: ${folder} has no index.html.\n`)
       continue
     }
-    let series = null
+    let own = null
     let problem = null
     try {
-      series = normalizeSite(entry.name)
+      own = normalizeSite(entry.name)
     } catch (err) {
       problem = err
     }
-    const named = recordedName.get(entry.name)
-    if (series) byOwnName.add(series)
-    if (named && !(series && ownHistory.has(series))) {
-      sayOnce(`named:${entry.name}`, `${folder} is the site “${named}”: its history ` +
+    let series, rank
+    if (recordedFolder.has(fold(entry.name))) {
+      series = recordedFolder.get(fold(entry.name))
+      rank = series === own ? OWN : RECORDED
+    } else if (recordedName.has(fold(entry.name)) && !(own && ownHistory.has(own))) {
+      series = recordedName.get(fold(entry.name))
+      rank = OLD
+      sayOnce(`named:${entry.name}`, `${folder} is the site “${series}”: its history ` +
         `was published under the name “${entry.name}”.\n`)
-      series = named
     } else if (problem) {
       sayOnce(`bad-name:${entry.name}`, `Not published: “${entry.name}” — ${problem.message}.\n`)
       continue
+    } else {
+      series = own
+      rank = OWN
     }
     if (!historyFolderFor(series)) {
       sayOnce(`reserved:${entry.name}`, `Not published: “${entry.name}” is a name ` +
@@ -804,21 +823,24 @@ async function siteFolders () {
       continue
     }
     const name = movedSiteName?.folder === folder ? movedSiteName.name : entry.name
-    const ownName = series === seriesOfName(entry.name)
+    const candidate = { name, series, folder, rank }
     const already = found.get(series)
-    if (already && already.ownName !== ownName) {
-      // A folder named after the series and one only bearing the site's old
-      // name: the first is the site. The other is not published, rather than
-      // signed as the next version of a site it may have nothing to do with.
-      const other = ownName ? already : { name: entry.name }
-      sayOnce(`old-name:${other.name}`, `Not published: “${other.name}” is the name ` +
-        `“${series}” was once published under, and “${series}” has a folder of its ` +
-        'own. Call it something else to publish it as a site.\n')
-      if (ownName) found.set(series, { name, series, folder, ownName })
+    if (!already) {
+      found.set(series, candidate)
       continue
     }
-    if (already) clashing.add(series)
-    else found.set(series, { name, series, folder, ownName })
+    if (already.rank === candidate.rank) {
+      clashing.add(series)
+      continue
+    }
+    // Two folders claim one site by different rights: the stronger is the
+    // site, and the other is not published — never signed as the next version
+    // of a site it may have nothing to do with.
+    const [keep, drop] = already.rank > candidate.rank ? [already, candidate] : [candidate, already]
+    found.set(series, keep)
+    sayOnce(`second:${drop.name}`, `Not published: “${drop.name}” would be the site ` +
+      `“${series}”, which is published from ${keep.folder}. Call it something else ` +
+      'to publish it as a site of its own.\n')
   }
 
   for (const series of clashing) {
@@ -826,7 +848,7 @@ async function siteFolders () {
     sayOnce(`clash:${series}`, 'Not published: more than one folder is the site ' +
       `“${series}” (names are compared without case). Rename one of them.\n`)
   }
-  return [...found.values()].map(({ ownName, ...site }) => site)
+  return [...found.values()].map(({ rank, ...site }) => site)
 }
 
 /** The series a folder's own name makes, or null when it makes none. */
