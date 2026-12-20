@@ -119,11 +119,11 @@ Configured by environment (see deploy/seeder/.env.example); flags override:
   --watch-seconds <n> how often to look for edits (SPORE_WATCH_SECONDS, 30)
   --keep-versions <n> how many to keep, per site (SPORE_KEEP_VERSIONS, 10)
 
-A content directory with its own index.html is one site, the older layout. It
-is moved into a folder of its own, once, named by:
+A content directory with its own index.html, beside data/versions.json, is
+the older one-site layout. It is moved once into site/<series>/ and
+data/<series>/, the series being the "site" its history records:
 
-  --site-name <name>  what the site is called    (SPORE_SITE_NAME)
-  --site <name>       its series name            (SPORE_SITE)
+  --site <name>       if set, must be that series (SPORE_SITE)
 
 The passphrase is read from SPORE_PASSPHRASE only, never from a flag: an
 argument is visible in \`docker inspect\`, \`ps\`, and shell history.
@@ -459,7 +459,11 @@ async function readOldLayout (histories) {
   }
   const wrongKey = anotherKey(state.key, legacyStatePath)
   if (wrongKey) refuse(wrongKey)
-  if (seriesSetting != null && seriesSetting !== series) {
+  // Normalized as the seeder before this normalized it: `My-Site` was the
+  // series `my-site` then, and still is.
+  let named = seriesSetting
+  try { if (named != null) named = normalizeSite(named) } catch { /* compared as written */ }
+  if (named != null && named !== series) {
     byHand(`SPORE_SITE is “${seriesSetting}”, but the history is of “${series}”`)
   }
   if (histories.length > 0) {
@@ -912,7 +916,7 @@ class Site {
     console.log(`\nSeeding “${this.name}” — ${this.versions.length} version` +
       `${this.versions.length === 1 ? '' : 's'}, newest is ${newest.files.length} files, ` +
       `${format(newest.length)}`)
-    if (this.series) console.log(`Site (series): ${this.series}`)
+    console.log(`Site (series): ${this.series}`)
     if (!existsSync(join(this.folder, 'index.html'))) {
       console.log(`${this.folder} is not there, so nothing new is published; its ` +
         `history is seeded until ${this.dataDir} is deleted.`)

@@ -51,8 +51,8 @@ services:
       # The folder you edit: one folder per site. The seeder copies each
       # version into data/ and seeds the copy, and writes here only once — to
       # move a seeder from before many sites, whose one site sat directly in
-      # site/, into a folder of its own. Read-only, that move cannot happen,
-      # and the site is served as one site, exactly as before.
+      # site/, into a folder of its own. Read-only, that move cannot happen:
+      # the seeder refuses to start and the move has to be made by hand.
       - ./site:/site
       # Every published version of every site, frozen, plus a versions.json
       # per site. KEEP THIS. It is what makes each magnet permanent and what
