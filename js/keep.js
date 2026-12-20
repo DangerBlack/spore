@@ -156,10 +156,14 @@ export async function whyNotKeep (torrent) {
 export function fetchWhole (torrent, onProgress = () => {}, { stallMs = KEEP_STALL_MS } = {}) {
   return new Promise((resolve, reject) => {
     let timer = null
-    let lastHave = -1
+    let lastBytes = -1
     let lastChange = Date.now()
+    let selected = null
     const finish = err => {
       clearInterval(timer)
+      // Given up: what was selected to keep it is not fetched on behind the
+      // reader's back, in memory where there is no OPFS.
+      if (err && selected && !torrent.destroyed) torrent.deselect?.(...selected)
       torrent.removeListener('ready', start)
       torrent.removeListener('done', onDone)
       torrent.removeListener('error', finish)
@@ -180,8 +184,11 @@ export function fetchWhole (torrent, onProgress = () => {}, { stallMs = KEEP_STA
         for (let i = 0; i < total; i++) if (torrent.bitfield?.get(i)) have++
         onProgress(have, total, 'fetching')
         if (total > 0 && have === total) return finish()
-        if (have !== lastHave) {
-          lastHave = have
+        // Stalled by bytes, not pieces: one big piece from a slow peer takes
+        // minutes, and is still arriving all the while.
+        const bytes = torrent.downloaded ?? have
+        if (bytes !== lastBytes) {
+          lastBytes = bytes
           lastChange = Date.now()
         } else if (Date.now() - lastChange > stallMs) {
           const minutes = Math.round(stallMs / 60_000) || 1
@@ -189,6 +196,7 @@ export function fetchWhole (torrent, onProgress = () => {}, { stallMs = KEEP_STA
         }
       }
       timer = setInterval(tick, 500)
+      selected = [0, total - 1]
       torrent.select(0, total - 1)
       tick()
       if (torrent.done) finish()
