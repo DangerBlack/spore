@@ -479,8 +479,19 @@ async function readOldLayout (histories) {
   }
   try {
     await access(contentPath, fsConstants.W_OK)
-  } catch {
-    byHand(`${contentPath} cannot be written to (mount it without :ro)`)
+  } catch (err) {
+    // Two causes, and the mount is the rarer one: under Docker the seeder
+    // drops to SPORE_UID, and a folder created by the operator's own account
+    // usually belongs to another uid. Name both, with the uid that was tried.
+    const uid = process.getuid?.() ?? '?'
+    const owner = await stat(contentPath).then(info => info.uid, () => '?')
+    byHand(`${contentPath} cannot be written to by uid ${uid} (${err.code ?? err.message}). ` +
+      (err.code === 'EROFS'
+        ? 'It is mounted read-only: mount it without :ro'
+        : owner === uid
+          ? `Its permissions do not let its owner, uid ${uid}, write to it: \`chmod u+w\` it on the host`
+          : `It belongs to uid ${owner}: give it to uid ${uid} (\`sudo chown -R ${uid} site/\` on ` +
+            'the host), set SPORE_UID to its owner, or check that it is not mounted :ro'))
   }
   return { state, series }
 }
