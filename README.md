@@ -473,6 +473,11 @@ It refuses rather than guess:
   site never published — moving it might sweep another site into this one;
 - a history in both places.
 
+A site served from the top that starts without its `index.html` there — a
+volume mounted late, a deploy that empties `site/` and refills it — waits for
+it: nothing is published, its sections are not taken for sites, and the page
+is published when it is back.
+
 Once any site has a folder of its own, an `index.html` at the top of `site/` is
 not the old layout. It is ignored, with a line in the log saying so, and the
 sites go on being served. Copies of a history kept in `data/` — `data/blog.bak`,
@@ -485,9 +490,12 @@ mkdir site/my-site && mv site/* site/my-site/ 2>/dev/null   # everything but my-
 mkdir data/my-site && mv data/versions.json data/versions data/my-site/
 ```
 
-where `my-site` is the `"site"` recorded in `data/versions.json`. A history put
-in a folder that is its series spelled another way — `data/My-Site/` — is
-moved to the right one on the next start, so a slip here costs nothing. An
+where `my-site` is the `"site"` recorded in `data/versions.json`. Folders named
+after the site instead — its `"siteName"`, which is what `SPORE_SITE_NAME` was,
+even when that differs from `SPORE_SITE` — are recognised too: the history is
+moved to the folder its series names, and the content folder is taken as that
+site rather than a new one. So is the series spelled in another case,
+`data/My-Site/`. A slip here costs nothing. An
 unreadable history is not seeded, its site is not started over, and the status
 reports it under `blocked`. The old
 `versions.json` names absolute paths under `/data/versions/`; the seeder finds
