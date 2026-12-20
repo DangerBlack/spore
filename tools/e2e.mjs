@@ -6500,7 +6500,26 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
   await rename(join(history, 'versions'), join(data, 'versions'))
   await rm(history, { recursive: true })
 
-  const moved = await start()
+  // Refusals come before any move: the folders are left as they were found,
+  // and a seeder from before would still read them correctly.
+  const unmoved = () => existsSync(join(site, 'index.html')) &&
+    existsSync(join(data, 'versions.json')) && !existsSync(own)
+  const wrongKey = await start({ SPORE_PASSPHRASE: 'another passphrase, also long enough' })
+  check('a refused move leaves both folders exactly as they were',
+    wrongKey.exited === 1 && unmoved(), `exit ${wrongKey.exited}, ${JSON.stringify(await readdir(site))}`)
+  const otherSeries = await start({ SPORE_SITE: 'something-else' })
+  check('an SPORE_SITE naming another series than the history is refused',
+    otherSeries.exited === 1 && /Its readers are on “restart-me”/.test(otherSeries.out) && unmoved(),
+    otherSeries.out.split('\n').find(line => /SPORE_SITE/.test(line)) ?? `exit ${otherSeries.exited}`)
+
+  // Started with the new .env.example, which leaves both names unset. The
+  // history says which site this is; the mount point, "site", would have been
+  // a new series that none of its readers is on.
+  const moved = await start({ SPORE_SITE_NAME: '', SPORE_SITE: '' })
+  check('the history names the site, not the environment',
+    existsSync(join(own, 'index.html')) && !existsSync(join(site, 'site')) &&
+      !existsSync(join(data, 'site')),
+    `${JSON.stringify(await readdir(site))} ${JSON.stringify(await readdir(data))}`)
   check('an old history is moved into the site\'s own folder, once',
     !existsSync(join(data, 'versions.json')) && !existsSync(join(data, 'versions')) &&
       existsSync(join(history, 'versions.json')),
@@ -6554,6 +6573,22 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
   check('a history signed by another key is refused',
     other.exited === 1 && /was signed by the key/.test(other.out),
     `exit ${other.exited}`)
+
+  // A first start, nothing published, an index.html at the top and folders
+  // beside it holding pages of their own. Either it is one site with
+  // sub-pages, or a landing page left beside sites; guessing the second wrong
+  // publishes every site as one.
+  const fresh = join(root, 'fresh')
+  await mkdir(join(fresh, 'blog'), { recursive: true })
+  await writeFile(join(fresh, 'index.html'), '<h1>landing</h1>')
+  await writeFile(join(fresh, 'blog', 'index.html'), '<h1>blog</h1>')
+  const ambiguous = await start({
+    SPORE_CONTENT: fresh, SPORE_DATA: join(root, 'fresh-data'), SPORE_SITE_NAME: '', SPORE_SITE: ''
+  })
+  check('a first start that cannot tell one site from many refuses, and moves nothing',
+    ambiguous.exited === 1 && existsSync(join(fresh, 'index.html')) &&
+      existsSync(join(fresh, 'blog', 'index.html')) && !existsSync(join(fresh, 'site')),
+    ambiguous.out.split('\n').find(line => /one-site/.test(line)) ?? `exit ${ambiguous.exited}`)
 
   await rm(root, { recursive: true, force: true })
 }

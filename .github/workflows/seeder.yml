@@ -119,7 +119,8 @@ jobs:
           echo "$status" | grep -q '"signed": true' || { echo 'seeder did not sign'; exit 1; }
 
           # And it must have written a manifest, or declaring a key is free again.
-          sig=$(echo /tmp/data/versions/*/ci/spore.sig)
+          # Each site's history is in a folder of its own, named after it.
+          sig=$(echo /tmp/data/ci/versions/*/ci/spore.sig)
           test -f "$sig" || { echo 'no spore.sig was written'; exit 1; }
           cat "$sig"
 
