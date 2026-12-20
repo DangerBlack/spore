@@ -6366,16 +6366,16 @@ function freePort () {
  * number that was wrong, and the one a monitor can watch.
  */
 async function checkTheSeederSurvivesARestart () {
-  const { mkdtemp, mkdir, writeFile, rm, readFile, readdir, rename } = await import('node:fs/promises')
-  const { existsSync } = await import('node:fs')
+  const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
 
   const root = await mkdtemp(join(tmpdir(), 'spore-seeder-'))
   const site = join(root, 'site')
-  await mkdir(site, { recursive: true })
-  await writeFile(join(site, 'index.html'), '<h1>restarted</h1>')
-  await writeFile(join(site, 'style.css'), 'body{color:#333}')
+  const own = join(site, 'restart-me')
+  await mkdir(own, { recursive: true })
+  await writeFile(join(own, 'index.html'), '<h1>restarted</h1>')
+  await writeFile(join(own, 'style.css'), 'body{color:#333}')
 
   const seeder = fileURLToPath(new URL('seed.mjs', import.meta.url))
 
@@ -6391,8 +6391,6 @@ async function checkTheSeederSurvivesARestart () {
         ...process.env,
         SPORE_CONTENT: site,
         SPORE_DATA: data,
-        SPORE_SITE_NAME: 'restart-me',
-        SPORE_SITE: 'restart-me',
         SPORE_PASSPHRASE: PASSPHRASE,
         SPORE_STATUS_PORT: '0',
         SPORE_WATCH_SECONDS: '0',
@@ -6434,14 +6432,6 @@ async function checkTheSeederSurvivesARestart () {
   check('the seeder serves its files on a first start', first.files === FILES,
     `${first.files} files`)
 
-  // The one-site layout, which every seeder before many sites used: the
-  // site's files directly in the content directory. It is given a folder of
-  // its own, so that a second site can sit beside it.
-  const own = join(site, 'restart-me')
-  check('a one-site content directory is moved into a folder named after the site',
-    existsSync(join(own, 'index.html')) && !existsSync(join(site, 'index.html')),
-    JSON.stringify(await readdir(site)))
-
   // The same data directory, unchanged content: every version is restored from
   // disk and the live folder duplicates the newest. This is the shape that was
   // broken, and it is what every `docker compose up` does.
@@ -6478,7 +6468,7 @@ async function checkTheSeederSurvivesARestart () {
  * one of them.
  */
 async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
-  const { mkdir, writeFile, rm, readFile, readdir, rename } = await import('node:fs/promises')
+  const { mkdir, writeFile, rm, readFile, readdir, rename, chmod, cp } = await import('node:fs/promises')
   const { existsSync } = await import('node:fs')
   const { join } = await import('node:path')
 
@@ -6486,6 +6476,8 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
   const hashes = async path =>
     JSON.parse(await readFile(path, 'utf8')).versions.map(version => version.infoHash)
   const before = await hashes(join(history, 'versions.json'))
+  const line = (result, pattern) =>
+    result.out.split('\n').find(text => pattern.test(text)) ?? `exit ${result.exited}`
 
   // Put it back exactly as a seeder from before many sites left it: the files
   // at the top of the content directory, and the history at the top of the
@@ -6500,102 +6492,112 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
   await rename(join(history, 'versions'), join(data, 'versions'))
   await rm(history, { recursive: true })
 
-  // Refusals come before any move: the folders are left as they were found,
-  // and a seeder from before would still read them correctly.
+  // Refusals come before any move: the folders are left as they were found.
   const unmoved = () => existsSync(join(site, 'index.html')) &&
     existsSync(join(data, 'versions.json')) && !existsSync(own)
   const wrongKey = await start({ SPORE_PASSPHRASE: 'another passphrase, also long enough' })
-  check('a refused move leaves both folders exactly as they were',
-    wrongKey.exited === 1 && unmoved(), `exit ${wrongKey.exited}, ${JSON.stringify(await readdir(site))}`)
+  check('an old layout signed by another key is refused, and nothing moves',
+    wrongKey.exited === 1 && /was signed by the key/.test(wrongKey.out) && unmoved(),
+    `exit ${wrongKey.exited}, ${JSON.stringify(await readdir(site))}`)
   const otherSeries = await start({ SPORE_SITE: 'something-else' })
-  check('an SPORE_SITE naming another series than the history is refused',
-    otherSeries.exited === 1 && /Its readers are on “restart-me”/.test(otherSeries.out) && unmoved(),
-    otherSeries.out.split('\n').find(line => /SPORE_SITE/.test(line)) ?? `exit ${otherSeries.exited}`)
+  check('an SPORE_SITE naming another series than the history is refused, and nothing moves',
+    otherSeries.exited === 1 && /SPORE_SITE is “something-else”/.test(otherSeries.out) && unmoved(),
+    line(otherSeries, /SPORE_SITE/))
 
-  // Started with the new .env.example, which leaves both names unset. The
-  // history says which site this is; the mount point, "site", would have been
-  // a new series that none of its readers is on.
+  // The one move the seeder makes for the operator. The history says which
+  // site it is; the environment is not read for it.
   const moved = await start({ SPORE_SITE_NAME: '', SPORE_SITE: '' })
-  check('the history names the site, not the environment',
-    existsSync(join(own, 'index.html')) && !existsSync(join(site, 'site')) &&
-      !existsSync(join(data, 'site')),
-    `${JSON.stringify(await readdir(site))} ${JSON.stringify(await readdir(data))}`)
-  check('an old history is moved into the site\'s own folder, once',
-    !existsSync(join(data, 'versions.json')) && !existsSync(join(data, 'versions')) &&
+  check('the old layout is moved into the folder its history names, once',
+    existsSync(join(own, 'index.html')) && !existsSync(join(site, 'index.html')) &&
+      !existsSync(join(data, 'versions.json')) && !existsSync(join(data, 'versions')) &&
       existsSync(join(history, 'versions.json')),
-    JSON.stringify(await readdir(data)))
-  const after = existsSync(join(history, 'versions.json'))
-    ? await hashes(join(history, 'versions.json'))
-    : []
+    `${JSON.stringify(await readdir(site))} ${JSON.stringify(await readdir(data))}`)
+  const after = existsSync(join(history, 'versions.json')) ? await hashes(join(history, 'versions.json')) : []
   check('every magnet it held is still the same, and still served',
     JSON.stringify(after) === JSON.stringify(before) && moved.files === 4,
     `${JSON.stringify(after)} vs ${JSON.stringify(before)}, ${moved.files} files`)
   check('and readers of the older one are still offered the newest',
     moved.offering === 1, `offering ${moved.offering}`)
 
-  // A second site is one more folder. It gets a history of its own, and the
-  // first goes on exactly as it was.
+  // Moved by hand instead, as the README describes: the history keeps the
+  // absolute paths of the old place. Every version is found by its number.
+  const handState = JSON.parse(await readFile(join(history, 'versions.json'), 'utf8'))
+  handState.versions = handState.versions.map(version => ({
+    ...version, dir: `/data/versions/${version.dir.split('/').pop()}`
+  }))
+  await writeFile(join(history, 'versions.json'), JSON.stringify(handState))
+  const byHand = await start()
+  check('a history moved by hand, with the old absolute paths, is served whole',
+    /Seeding “restart-me” — 2 versions/.test(byHand.out) && byHand.offering === 1,
+    line(byHand, /Seeding|Offering|dropping/))
+
+  // A second site is one more folder, with a history of its own.
   await mkdir(join(site, 'notes'))
   await writeFile(join(site, 'notes', 'index.html'), '<h1>notes</h1>')
   const two = await start()
   check('a second folder is a second site, with a history of its own',
     /Seeding “notes” — 1 version/.test(two.out) && existsSync(join(data, 'notes', 'versions.json')),
-    two.out.split('\n').filter(line => /Seeding/.test(line)).join(' | '))
+    two.out.split('\n').filter(text => /Seeding/.test(text)).join(' | '))
   check('and the first site keeps its versions and its offer',
     /Seeding “restart-me” — 2 versions/.test(two.out) && two.offering === 1,
     `offering ${two.offering}`)
 
-  // The same series twice. Publishing either would make it the next version
-  // of the other, so neither is published.
-  await mkdir(join(site, 'Notes'))
-  await writeFile(join(site, 'Notes', 'index.html'), '<h1>impostor</h1>')
-  const clash = await start()
-  check('two folders that are the same site are neither published',
-    /more than one folder is the site “notes”/.test(clash.out) &&
-      (await hashes(join(data, 'notes', 'versions.json'))).length === 1,
-    clash.out.split('\n').find(line => /notes/i.test(line)) ?? 'nothing said')
-  await rm(join(site, 'Notes'), { recursive: true })
+  // A folder whose name is not exactly a series, or not a name every
+  // filesystem keeps: the seeder stops and says so, rather than publishing
+  // it as something its name does not spell.
+  const refusedFolder = async (name, pattern, title) => {
+    await mkdir(join(site, name))
+    await writeFile(join(site, name, 'index.html'), '<h1>?</h1>')
+    const result = await start()
+    await rm(join(site, name), { recursive: true })
+    check(title, result.exited === 1 && pattern.test(result.out) &&
+      (await hashes(join(data, 'notes', 'versions.json'))).length === 1 &&
+      JSON.stringify((await readdir(data)).sort()) === '["notes","restart-me"]',
+    line(result, /cannot be a site|Nothing/))
+  }
+  await refusedFolder('Notes', /name the folder exactly that/,
+    'a folder named in another case than its series stops the seeder')
+  await refusedFolder('a:b', /a character not every filesystem allows/,
+    'a folder with a character a filesystem may not allow stops the seeder')
 
-  // An index.html left at the top after the move. Read as the one-site layout
-  // it would sweep every site into one and publish it to that site's readers;
-  // refused, one mis-copied file would take every site down. It is ignored.
+  // An index.html at the top beside the sites, with no old history: not the
+  // old layout, and nothing to guess from.
   await writeFile(join(site, 'index.html'), '<h1>stray</h1>')
   const stray = await start()
-  check('a stray index.html beside the sites is ignored: nothing moves, the sites are served',
-    stray.exited === null && /is ignored/.test(stray.out) &&
-      existsSync(join(site, 'index.html')) && existsSync(join(site, 'notes', 'index.html')) &&
-      /Seeding “restart-me” — 2 versions/.test(stray.out) &&
-      (await hashes(join(history, 'versions.json'))).length === 2,
-    stray.out.split('\n').find(line => /ignored|one-site/.test(line)) ?? `exit ${stray.exited}`)
   await rm(join(site, 'index.html'))
+  check('an index.html at the top stops the seeder, and nothing moves',
+    stray.exited === 1 && /at the top of the content directory/.test(stray.out) &&
+      JSON.stringify((await readdir(site)).sort()) === '["notes","restart-me"]',
+    line(stray, /top/))
 
-  // Copies of a history kept beside it — a backup, one moved aside — are the
-  // operator's. They must neither be seeded nor stand in the way of the real one.
-  const { cp } = await import('node:fs/promises')
-  await cp(join(data, 'notes'), join(data, 'notes.bak'), { recursive: true })
-  await cp(join(data, 'notes'), join(data, '.notes-old'), { recursive: true })
-  const backups = await start()
-  check('a backup of a history beside it is left alone, and the real one served',
-    backups.exited === null && /Seeding “notes” — 1 version/.test(backups.out) &&
-      existsSync(join(data, 'notes.bak', 'versions.json')) &&
-      existsSync(join(data, '.notes-old', 'versions.json')),
-    backups.out.split('\n').filter(line => /notes/.test(line)).slice(0, 3).join(' | '))
-  await rm(join(data, 'notes.bak'), { recursive: true })
-  await rm(join(data, '.notes-old'), { recursive: true })
-
-  // A history moved by hand into a folder named after the site, in its case,
-  // rather than after its series. Skipped, the site's folder would start a
-  // fresh history and leave every reader of the old one behind.
+  // A history in a folder not named exactly after its site — moved by hand
+  // under SPORE_SITE_NAME, say. Read as-is, the site's folder would start a
+  // new history and strand its readers; the seeder says what to rename.
   await rename(join(data, 'notes'), join(data, 'NOTES'))
   const misplaced = await start()
-  check('a history in a folder named in another case is put back, not started over',
-    /Moved the history of “notes” from/.test(misplaced.out) &&
-      existsSync(join(data, 'notes', 'versions.json')) && !existsSync(join(data, 'NOTES')) &&
-      /Seeding “notes” — 1 version/.test(misplaced.out),
-    misplaced.out.split('\n').filter(line => /notes|NOTES/.test(line)).join(' | '))
+  await rename(join(data, 'NOTES'), join(data, 'notes'))
+  check('a history in a folder named otherwise stops the seeder, naming the rename',
+    misplaced.exited === 1 && /Rename it to .*\/notes, and the site's folder/.test(misplaced.out),
+    line(misplaced, /holds the history/))
+
+  // A backup beside it, hidden as the README says: left alone.
+  await cp(join(data, 'notes'), join(data, '.notes-backup'), { recursive: true })
+  const backup = await start()
+  await rm(join(data, '.notes-backup'), { recursive: true })
+  check('a hidden backup of a history is left alone, and the sites served',
+    backup.exited === null && /Seeding “notes” — 1 version/.test(backup.out),
+    line(backup, /notes|Nothing/))
+
+  // A damaged history: never started over.
+  const notesState = await readFile(join(data, 'notes', 'versions.json'), 'utf8')
+  await writeFile(join(data, 'notes', 'versions.json'), notesState.replace('{', '{,'))
+  const damaged = await start()
+  await writeFile(join(data, 'notes', 'versions.json'), notesState)
+  check('an unreadable history stops the seeder',
+    damaged.exited === 1 && /cannot be read/.test(damaged.out),
+    line(damaged, /cannot be read/))
 
   // One site that cannot be read is that site's problem, not every site's.
-  const { chmod } = await import('node:fs/promises')
   await writeFile(join(site, 'notes', 'secret.txt'), 'nobody may read this')
   await chmod(join(site, 'notes', 'secret.txt'), 0o000)
   const broken = await start()
@@ -6604,196 +6606,16 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
   check('a site that cannot be copied leaves the others served',
     broken.exited === null && /Seeding “restart-me” — 2 versions/.test(broken.out) &&
       /Could not publish “notes”/.test(broken.out),
-    `exit ${broken.exited}; ` + (broken.out.split('\n').find(line => /notes/.test(line)) ?? ''))
+    line(broken, /notes/))
 
-  // Another passphrase. Its versions would never be offered to anyone on the
-  // ones already published, so the seeder will not start.
-  const other = await start({ SPORE_PASSPHRASE: 'another passphrase, also long enough' })
-  check('a history signed by another key is refused',
-    other.exited === 1 && /was signed by the key/.test(other.out),
-    `exit ${other.exited}`)
-
-  // A first start, nothing published, an index.html at the top and folders
-  // beside it holding pages of their own. Either it is one site with
-  // sub-pages, or a landing page left beside sites; guessing the second wrong
-  // publishes every site as one.
-  const fresh = join(root, 'fresh')
-  await mkdir(join(fresh, 'blog'), { recursive: true })
-  await writeFile(join(fresh, 'index.html'), '<h1>landing</h1>')
-  await writeFile(join(fresh, 'blog', 'index.html'), '<h1>blog</h1>')
-  const ambiguous = await start({
-    SPORE_CONTENT: fresh, SPORE_DATA: join(root, 'fresh-data'), SPORE_SITE_NAME: '', SPORE_SITE: ''
-  })
-  check('a first start that cannot tell one site from many refuses, and moves nothing',
-    ambiguous.exited === 1 && existsSync(join(fresh, 'index.html')) &&
-      existsSync(join(fresh, 'blog', 'index.html')) && !existsSync(join(fresh, 'site')),
-    ambiguous.out.split('\n').find(line => /one-site/.test(line)) ?? `exit ${ambiguous.exited}`)
-
-  // One site in a folder of its own, its folder renamed in case, and an
-  // index.html dropped at the top. That history was never the one-site
-  // layout's, so it may not claim the file — or sweep its own folder into it.
-  await rm(join(fresh, 'index.html'))
-  const single = await start({
-    SPORE_CONTENT: fresh, SPORE_DATA: join(root, 'fresh-data'), SPORE_SITE_NAME: '', SPORE_SITE: ''
-  })
-  await rename(join(fresh, 'blog'), join(fresh, 'Blog'))
-  await writeFile(join(fresh, 'index.html'), '<h1>stray</h1>')
-  const swept = await start({
-    SPORE_CONTENT: fresh, SPORE_DATA: join(root, 'fresh-data'), SPORE_SITE_NAME: '', SPORE_SITE: ''
-  })
-  check('an index.html beside the only site, which is in a folder, is not taken for it',
-    /Seeding “blog” — 1 version/.test(single.out) && swept.exited === null &&
-      /is ignored/.test(swept.out) &&
-      existsSync(join(fresh, 'Blog', 'index.html')) && existsSync(join(fresh, 'index.html')),
-    swept.out.split('\n').find(line => /ignored|one-site/.test(line)) ?? `exit ${swept.exited}`)
-
-  // And with that folder gone altogether: new files at the top are not that
-  // site's next version, only because its history is the only one here.
-  await rename(join(fresh, 'Blog'), join(root, 'blog-away'))
-  const claimed = await start({
-    SPORE_CONTENT: fresh, SPORE_DATA: join(root, 'fresh-data'), SPORE_SITE_NAME: '', SPORE_SITE: ''
-  })
-  check('a history from a folder of its own never claims files at the top',
-    /is ignored/.test(claimed.out) && existsSync(join(fresh, 'index.html')) &&
-      !existsSync(join(fresh, 'blog')) && !/Moved the site/.test(claimed.out),
-    claimed.out.split('\n').find(line => /ignored|one-site|Moved/.test(line)) ?? `exit ${claimed.exited}`)
-
-  // Read-only, one site, served whole as before; then a section with a page
-  // of its own is added. Nothing can be moved, so there is nothing to sweep,
-  // and a restart must serve it as the running seeder would have.
-  const ro = join(root, 'ro')
-  await mkdir(ro)
-  await writeFile(join(ro, 'index.html'), '<h1>read-only</h1>')
-  const roEnv = { SPORE_CONTENT: ro, SPORE_DATA: join(root, 'ro-data'), SPORE_SITE_NAME: 'ro-site', SPORE_SITE: '' }
-  await chmod(ro, 0o555)
-  const roFirst = await start(roEnv)
-  await chmod(ro, 0o755)
-  await mkdir(join(ro, 'about'))
-  await writeFile(join(ro, 'about', 'index.html'), '<h1>about</h1>')
-  await chmod(ro, 0o555)
-  const roAgain = await start(roEnv)
-  await chmod(ro, 0o755)
-  check('a read-only site that gained a section starts again, served whole',
-    /Seeding “ro-site” — 1 version/.test(roFirst.out) && roAgain.exited === null &&
-      /Seeding “ro-site” — 2 versions/.test(roAgain.out) && !existsSync(join(ro, 'ro-site')),
-    roAgain.out.split('\n').find(line => /one-site|Seeding|stays/.test(line)) ?? `exit ${roAgain.exited}`)
-
-  // The same read-only site started while its page at the top is missing — a
-  // volume mounted late, a deploy that empties and refills the folder. Its
-  // sections must not become sites, nor the site a history nobody publishes to.
-  await chmod(ro, 0o755)
-  await rename(join(ro, 'index.html'), join(root, 'ro-index.html'))
-  await chmod(ro, 0o555)
-  const roMissing = await start(roEnv)
-  await chmod(ro, 0o755)
-  await rename(join(root, 'ro-index.html'), join(ro, 'index.html'))
-  await chmod(ro, 0o555)
-  const roBack = await start(roEnv)
-  await chmod(ro, 0o755)
-  const roState = JSON.parse(await readFile(join(root, 'ro-data', 'ro-site', 'versions.json'), 'utf8'))
-  check('a one-site layout missing its page waits for it, and takes it up again',
-    /is missing/.test(roMissing.out) && !existsSync(join(root, 'ro-data', 'about')) &&
-      /Seeding “ro-site” — 2 versions/.test(roBack.out) && roState.layout === 'one-site' &&
-      !existsSync(join(root, 'ro-data', 'about')),
-    (roMissing.out.split('\n').find(line => /missing|about/.test(line)) ?? '') + ' / ' +
-      (roBack.out.split('\n').find(line => /Seeding/.test(line)) ?? `exit ${roBack.exited}`))
-
-  // Moved by hand into folders named after SPORE_SITE_NAME, which is not the
-  // series when SPORE_SITE says otherwise. Both folders are that site.
-  const named = join(root, 'named')
-  await mkdir(named)
-  await writeFile(join(named, 'index.html'), '<h1>portfolio</h1>')
-  const namedEnv = { SPORE_CONTENT: named, SPORE_DATA: join(root, 'named-data'), SPORE_SITE_NAME: 'Portfolio', SPORE_SITE: 'folio' }
-  const namedFirst = await start(namedEnv)
-  const namedBefore = (await readdir(join(root, 'named-data')))
-  // As a history written before many sites reads: no folder recorded.
-  const namedStatePath = join(root, 'named-data', 'folio', 'versions.json')
-  const { folder: _, ...namedState } = JSON.parse(await readFile(namedStatePath, 'utf8'))
-  await writeFile(namedStatePath, JSON.stringify(namedState))
-  await rename(join(named, 'folio'), join(named, 'Portfolio'))
-  // Spelled in another case than SPORE_SITE_NAME was: a slip that costs nothing.
-  await rename(join(root, 'named-data', 'folio'), join(root, 'named-data', 'PORTFOLIO'))
-  const namedAgain = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
-  check('folders named after the site\'s recorded name are that site, not a new one',
-    /Seeding “Portfolio” — 1 version/.test(namedFirst.out) &&
-      JSON.stringify(namedBefore) === '["folio"]' &&
-      /Seeding “Portfolio” — 1 version/.test(namedAgain.out) && /Site \(series\): folio/.test(namedAgain.out) &&
-      JSON.stringify(await readdir(join(root, 'named-data'))) === '["folio"]',
-    `${JSON.stringify(await readdir(join(root, 'named-data')))}; ` +
-      namedAgain.out.split('\n').filter(line => /Seeding|series|Portfolio/.test(line)).slice(0, 3).join(' | '))
-
-  const namedStill = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
-  check('and stays that site on every restart after',
-    /Site \(series\): folio/.test(namedStill.out) &&
-      JSON.stringify(await readdir(join(root, 'named-data'))) === '["folio"]',
-    namedStill.out.split('\n').filter(line => /series/.test(line)).join(' | '))
-
-  // Its history damaged by a hand edit. The folder's own name is not its
-  // series, so nothing but that file says which site it is: no new history
-  // may start from it until the file is repaired.
-  const goodState = await readFile(namedStatePath, 'utf8')
-  await writeFile(namedStatePath, goodState.replace('{', '{,'))
-  const damaged = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
-  await writeFile(namedStatePath, goodState)
-  check('an unreadable history starts no new one in its place',
-    /Not published yet: “Portfolio”/.test(damaged.out) &&
-      JSON.stringify(await readdir(join(root, 'named-data'))) === '["folio"]',
-    `${JSON.stringify(await readdir(join(root, 'named-data')))}; ` +
-      (damaged.out.split('\n').find(line => /Portfolio|cannot be read/.test(line)) ?? `exit ${damaged.exited}`))
-
-  // A new, unrelated folder named after the series, beside the folder the
-  // site is recorded as published from. The recorded one is the site; the
-  // newcomer is never signed as its next version.
-  await mkdir(join(named, 'folio'))
-  await writeFile(join(named, 'folio', 'index.html'), '<h1>a different site</h1>')
-  const newcomer = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
-  const folioAfterNewcomer = JSON.parse(await readFile(namedStatePath, 'utf8'))
-  check('a folder named after the series does not take over the recorded folder',
-    /Not published: more than one folder is the site “folio”.*published from “Portfolio”/.test(newcomer.out) &&
-      folioAfterNewcomer.versions.length === 1 && folioAfterNewcomer.folder === 'Portfolio' &&
-      !/Offering/.test(newcomer.out),
-    newcomer.out.split('\n').filter(line => /folio|Offering/.test(line)).slice(0, 3).join(' | '))
-  await rm(join(named, 'folio'), { recursive: true })
-
-  // Its case changed: still the same folder, the same site.
-  await rename(join(named, 'Portfolio'), join(named, 'PORTFOLIO'))
-  const recased = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
-  await rename(join(named, 'PORTFOLIO'), join(named, 'Portfolio'))
-  check('a recorded folder renamed only in case is still that site',
-    /Site \(series\): folio/.test(recased.out) &&
-      JSON.stringify(await readdir(join(root, 'named-data'))) === '["folio"]',
-    `${JSON.stringify(await readdir(join(root, 'named-data')))}; ` +
-      recased.out.split('\n').filter(line => /series/.test(line)).join(' | '))
-
-  // Once the site is published from a folder named after its series, its old
-  // name is free: a new folder called that is a new site, not its next version.
-  await rename(join(named, 'Portfolio'), join(named, 'folio'))
-  await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
-
-  // Renamed after its series, the site's old folder name is free while the
-  // site goes on: a new folder called that is a new site beside it.
-  await mkdir(join(named, 'Portfolio'))
-  await writeFile(join(named, 'Portfolio', 'index.html'), '<h1>a new site</h1>')
-  const beside = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
-  const folioBeside = JSON.parse(await readFile(namedStatePath, 'utf8'))
-  check('a folder with the old name beside the renamed site is a site of its own',
-    /Site \(series\): portfolio/.test(beside.out) && /Site \(series\): folio/.test(beside.out) &&
-      folioBeside.versions.length === 1 && folioBeside.folder === 'folio' && !/Offering/.test(beside.out),
-    `folio ${folioBeside.versions.length} version(s), folder ${folioBeside.folder}; ` +
-      beside.out.split('\n').filter(line => /series|Offering|Not published/.test(line)).join(' | '))
-  await rm(join(named, 'Portfolio'), { recursive: true })
-  await rm(join(root, 'named-data', 'portfolio'), { recursive: true, force: true })
-  await rename(join(named, 'folio'), join(root, 'folio-away'))
-  await mkdir(join(named, 'Portfolio'))
-  await writeFile(join(named, 'Portfolio', 'index.html'), '<h1>something unrelated</h1>')
-  const freed = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
-  const folioVersions = JSON.parse(await readFile(join(root, 'named-data', 'folio', 'versions.json'), 'utf8')).versions.length
-  check('an old name is not taken for the site once it has a folder of its own',
-    /Site \(series\): portfolio/.test(freed.out) && folioVersions === 1 &&
-      !/Offering \w+ to readers of 1 older version of “Portfolio”/.test(freed.out),
-    `folio has ${folioVersions} version(s); ` +
-      freed.out.split('\n').filter(line => /series|Offering/.test(line)).join(' | '))
+  // A folder taken away: its history is still seeded, nothing new published.
+  await rename(join(site, 'notes'), join(root, 'notes-away'))
+  const away = await start()
+  await rename(join(root, 'notes-away'), join(site, 'notes'))
+  check('a site whose folder is gone is still seeded from its history',
+    away.exited === null && /Seeding “notes” — 1 version/.test(away.out) &&
+      /notes is not there/.test(away.out),
+    line(away, /notes/))
 
   await rm(root, { recursive: true, force: true })
 }
-

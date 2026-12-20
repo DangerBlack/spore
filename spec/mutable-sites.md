@@ -611,7 +611,7 @@ peers, so only something still holding the version a reader is on can pass it
 to them.
 
 It holds any number of sites under one key, one per folder, the folder's name
-being the series: each has its own history and its own successors, salted with
+being exactly the series (anything else is refused, never mapped): each has its own history and its own successors, salted with
 its own name, so the trap described under
 [One key, many sites](#one-key-many-sites) cannot be reached by adding a
 second site to a running seeder.

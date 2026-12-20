@@ -81,15 +81,16 @@ jobs:
       # arm64 half is built from the same Dockerfile in the same step.
       - name: Smoke test the published image
         run: |
-          mkdir -p /tmp/site /tmp/data
-          echo '<h1>ci</h1>' > /tmp/site/index.html
-          echo 'body{}' > /tmp/site/style.css
+          # One site, in a folder named exactly as its series.
+          mkdir -p /tmp/site/ci /tmp/data
+          echo '<h1>ci</h1>' > /tmp/site/ci/index.html
+          echo 'body{}' > /tmp/site/ci/style.css
           # What a folder looks like after a Mac has opened it. create-torrent
           # drops these when it walks a directory, whether or not it is asked
           # to, so signing them produced a manifest describing files the torrent
           # did not contain — and every reader was told the site was altered.
-          printf 'Bud1' > /tmp/site/.DS_Store
-          printf 'fork' > /tmp/site/._index.html
+          printf 'Bud1' > /tmp/site/ci/.DS_Store
+          printf 'fork' > /tmp/site/ci/._index.html
 
           # Host networking, because that is what deploy/seeder/ ships and the
           # reason it ships it is not cosmetic: under `bridge` Docker's
@@ -100,7 +101,6 @@ jobs:
           # the container's own address, where nothing is listening.
           docker run -d --name smoke --network host \
             -v /tmp/site:/site:ro -v /tmp/data:/data \
-            -e SPORE_SITE_NAME=ci -e SPORE_SITE=ci \
             -e SPORE_PASSPHRASE='a phrase for continuous integration' \
             -e SPORE_STATUS_PORT=8081 \
             "${{ secrets.DOCKERHUB_USERNAME }}/spore-seeder:${{ steps.version.outputs.value }}"
@@ -141,7 +141,6 @@ jobs:
           docker rm -f smoke
           docker run -d --name smoke2 --network host \
             -v /tmp/site:/site:ro -v /tmp/data:/data \
-            -e SPORE_SITE_NAME=ci -e SPORE_SITE=ci \
             -e SPORE_PASSPHRASE='a phrase for continuous integration' \
             -e SPORE_STATUS_PORT=8081 \
             "${{ secrets.DOCKERHUB_USERNAME }}/spore-seeder:${{ steps.version.outputs.value }}"
