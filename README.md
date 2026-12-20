@@ -423,11 +423,12 @@ site/cv/     →  data/cv/versions/…     the series "cv"
 
 The folder's name is the site's series — what an update addresses — so each has
 its own versions and its own successors, and readers of the blog are never
-offered the CV. That makes the name part of the site: lower-case it if you like
-(`Blog` and `blog` are the same series), but do not rename a folder once its
-site is out, or its readers stay on the version they have. No spaces, at most
-64 bytes, and not `versions`. Two folders that are the same series are neither
-published.
+offered the CV. That makes the name part of the site: do not rename a folder
+once its site is out, or its readers stay on the version they have. Case does
+not count — `Blog` and `blog` are the same series — and the torrent keeps the
+name it was first published under, so changing only the case changes nothing
+readers see. No spaces, at most 64 bytes, and not `versions`. Two folders that
+are the same series are neither published.
 
 A new folder is published at the next look, without a restart. A folder you
 remove stops publishing, and what it already published goes on being seeded:
@@ -440,23 +441,34 @@ A seeder from before this kept one site's files directly in `site/` and its
 history directly in `data/`. It moves both itself, once, on the first start of
 the new image:
 
-- `site/*` into `site/<SPORE_SITE_NAME>/` — or `site/<SPORE_SITE>/`, if the
-  name is not a usable series;
-- `data/versions.json` and `data/versions/` into `data/<SPORE_SITE>/`.
+- `site/*` into `site/<name>/`;
+- `data/versions.json` and `data/versions/` into `data/<series>/`,
+
+where the series and the name are the `site` and `siteName` recorded in
+`data/versions.json` — the ones its readers are on — not whatever `.env` says
+now. (The folder takes the series instead of the name when the name is not a
+usable series, such as one with a space; the torrent keeps the name.) A
+`SPORE_SITE` that names another series is refused rather than followed.
 
 Every frozen version moves byte for byte, so every magnet stays what it was and
-readers on an old one are still offered the newest. After that, `SPORE_SITE`
-and `SPORE_SITE_NAME` are not read again, and a second site is one more folder.
+readers on an old one are still offered the newest. After that `SPORE_SITE` and
+`SPORE_SITE_NAME` are not read again, and a second site is one more folder.
 
 It needs `site/` mounted writable, as the compose file now does. Mounted
 read-only, nothing in it is moved, the history still is, and the site is
-served exactly as before; it says so at startup.
+served exactly as before; it says so at startup, and on every start after.
+
+Every check comes before any move, so a seeder that refuses leaves both
+folders exactly as it found them, and an interrupted move finishes on the next
+start.
 
 It refuses rather than guess:
 
 - a history signed by another key than the passphrase gives — publishing under
   it would leave its readers where they are;
-- an `index.html` at the top of `site/` once there are site folders — moving it
+- a `SPORE_SITE` naming another series than the history;
+- an `index.html` at the top of `site/` once there are other sites, or beside
+  folders holding pages of their own with nothing published yet — moving it
   would sweep every site into one;
 - a history in both places.
 
@@ -467,9 +479,10 @@ mkdir site/my-site && mv site/* site/my-site/ 2>/dev/null   # everything but my-
 mkdir data/my-site && mv data/versions.json data/versions data/my-site/
 ```
 
-where `my-site` is your `SPORE_SITE`. The old `versions.json` names absolute
-paths under `/data/versions/`; the seeder finds each version under its new
-folder by number, so the file needs no editing.
+where `my-site` is the `"site"` recorded in `data/versions.json` — exactly, in
+the same case: it is what the seeder looks for. The old `versions.json` names
+absolute paths under `/data/versions/`; the seeder finds each version under its
+new folder by number, so the file needs no editing.
 
 **Do not start a seeder from before this on the moved layout.** It would find
 no history, publish all of `site/` as the first version of a new one, and the
