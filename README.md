@@ -424,11 +424,30 @@ site/cv/     →  data/cv/versions/…     the series "cv"
 The folder's name is the site's series — what an update addresses — so each has
 its own versions and its own successors, and readers of the blog are never
 offered the CV. That makes the name part of the site: do not rename a folder
-once its site is out, or its readers stay on the version they have. Case does
-not count — `Blog` and `blog` are the same series — and the torrent keeps the
-name it was first published under, so changing only the case changes nothing
-readers see. No spaces, at most 64 bytes, and not `versions`. Two folders that
-are the same series are neither published.
+once its site is out. A renamed folder is a new site, and the readers of the old
+one stay on the version they have.
+
+The seeder does not guess. A site's folder and its history's folder are both
+named exactly as its series, and when anything says otherwise it stops at
+startup, moves nothing, and says what to rename:
+
+- a folder whose name is not exactly a series — it must be lower case, without
+  spaces, at most 64 bytes, and not `versions` (`Blog/` is refused: call it
+  `blog/`);
+- a folder whose name holds a character not every filesystem allows
+  (`\ / : * ? " < > |`, a control character) or ends in a dot;
+- a history in a folder not named exactly as the site it records —
+  `data/docs/` holding the history of `blog`;
+- a history that cannot be read, or that was signed by another key than the
+  passphrase gives;
+- an `index.html` at the top of `site/`.
+
+A folder that turns up with one of those problems while the seeder runs is not
+published, and the log says why; the other sites carry on.
+
+Copies of a history you want to keep in `data/` must be hidden — `data/.blog-old/`
+— and are then left alone. A folder in `data/` with no `versions.json` is
+ignored.
 
 A new folder is published at the next look, without a restart. A folder you
 remove stops publishing, and what it already published goes on being seeded:
@@ -439,77 +458,36 @@ newest version. Delete `data/<site>/` to stop that too.
 
 A seeder from before this kept one site's files directly in `site/` and its
 history directly in `data/`. It moves both itself, once, on the first start of
-the new image:
+the new image, when nothing about the move is in doubt:
 
-- `site/*` into `site/<name>/`;
+- `site/*` into `site/<series>/`;
 - `data/versions.json` and `data/versions/` into `data/<series>/`,
 
-where the series and the name are the `site` and `siteName` recorded in
-`data/versions.json` — the ones its readers are on — not whatever `.env` says
-now. (The folder takes the series instead of the name when the name is not the
-series itself — `My Blog`, or `docs` for the series `blog`; the torrent keeps
-the name.) A
-`SPORE_SITE` that names another series is refused rather than followed.
+where the series is the `site` recorded in `data/versions.json` — the one its
+readers are on. The torrent keeps the name it was published under. Every frozen
+version moves byte for byte, so every magnet stays what it was and readers on
+an old one are still offered the newest. `SPORE_SITE_NAME` is not read any more,
+and `SPORE_SITE`, if set, must match the history.
 
-Every frozen version moves byte for byte, so every magnet stays what it was and
-readers on an old one are still offered the newest. After that `SPORE_SITE` and
-`SPORE_SITE_NAME` are not read again, and a second site is one more folder.
+It moves nothing, and says why, unless all of this holds: the history can be
+read and was signed by this passphrase; its series can be a folder name;
+`SPORE_SITE` is unset or the same; the site's `index.html` is at the top of
+`site/`; `site/` is mounted writable (the compose file now does); and there is
+no other history in `data/`. Otherwise make the move by hand.
 
-It needs `site/` mounted writable, as the compose file now does. Mounted
-read-only, nothing in it is moved, the history still is, and the site is
-served exactly as before; it says so at startup, and on every start after.
-
-Every check comes before `site/` or the old history is moved, so a seeder that
-refuses leaves them as it found them, and an interrupted move finishes on the
-next start. (The one thing done earlier is putting a history whose folder is
-its series spelled another way — `data/Blog/` for `blog` — where it belongs;
-nothing is lost by it.)
-
-It refuses rather than guess:
-
-- a history signed by another key than the passphrase gives — publishing under
-  it would leave its readers where they are;
-- a `SPORE_SITE` naming another series than the history;
-- an `index.html` at the top beside a folder holding a page of its own that the
-  site never published — moving it might sweep another site into this one;
-- a history in both places.
-
-A site served from the top that starts without its `index.html` there — a
-volume mounted late, a deploy that empties `site/` and refills it — waits for
-it: nothing is published, its sections are not taken for sites, and the page
-is published when it is back.
-
-Once any site has a folder of its own, an `index.html` at the top of `site/` is
-not the old layout. It is ignored, with a line in the log saying so, and the
-sites go on being served. Copies of a history kept in `data/` — `data/blog.bak`,
-a hidden `data/.blog-old` — are yours: left alone, and never seeded.
-
-To do it by hand instead, stop the seeder, then:
+By hand, stop the seeder, read the `"site"` in `data/versions.json` — say it is
+`my-site` — then:
 
 ```sh
 mkdir site/my-site && mv site/* site/my-site/ 2>/dev/null   # everything but my-site itself
 mkdir data/my-site && mv data/versions.json data/versions data/my-site/
 ```
 
-where `my-site` is the `"site"` recorded in `data/versions.json`. Folders named
-after the site instead — its `"siteName"`, which is what `SPORE_SITE_NAME` was,
-even when that differs from `SPORE_SITE` — are recognised too: the history is
-moved to the folder its series names, and the content folder is taken as that
-site rather than a new one. The history then records that folder as the site's,
-case aside, for as long as it is published from it; rename the folder after
-the series and the old name is free again — a new folder called that is a new
-site.
-
-Two folders that come out as the same site — a folder named after the series
-beside the one its history records, say — are neither published, and the log
-names both. Rename the one that is not the site, and it is published as a site
-of its own. Picking one would sign the other's content as the next version of
-a site it may have nothing to do with. So is the series spelled in another case,
-`data/My-Site/`. A slip here costs nothing. An
-unreadable history is not seeded, its site is not started over, and the status
-reports it under `blocked`. The old
-`versions.json` names absolute paths under `/data/versions/`; the seeder finds
-each version under its new folder by number, so the file needs no editing.
+Both folders must be named exactly that `"site"`, not `SPORE_SITE_NAME` when it
+was different; the seeder refuses anything else and names the folder to
+rename. The old `versions.json` lists absolute paths under `/data/versions/`;
+the seeder finds each version in its new folder by number, so the file needs no
+editing.
 
 **Do not start a seeder from before this on the moved layout.** It would find
 no history, publish all of `site/` as the first version of a new one, and the
@@ -558,9 +536,7 @@ curl -s localhost:8081
 ```
 
 With one site, its `site`, `current`, `offering` and `versions` are also at the
-top level, where a monitor written for a one-site seeder reads them. A history
-that exists and could not be taken up is listed under `blocked`, and makes
-`complete` false.
+top level, where a monitor written for a one-site seeder reads them.
 
 `complete: false` is the one to alert on: some version of some site does not
 verify, or a site has nothing to serve. It is also the Docker `HEALTHCHECK`,
