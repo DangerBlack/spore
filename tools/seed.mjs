@@ -561,7 +561,10 @@ async function oneSiteMissingItsPage (legacy) {
   if (ownFolder) return null // moved into a folder of its own, by hand
   console.error(`${join(contentPath, 'index.html')} is missing. This is the site ` +
     `“${candidate.series}”, served from the top of ${contentPath}: nothing is published ` +
-    'until its page is back, and what it published is still seeded.\n')
+    'until its page is back, and what it published is still seeded.\n' +
+    'If that site is gone for good and the folders here are sites of their own, ' +
+    `move ${join(dataPath, historyFolderFor(candidate.series) ?? '')} aside — or, for the ` +
+    `old layout, ${legacyStatePath} and ${legacyVersionsPath} — and restart.\n`)
   return { series: candidate.series, name: candidate.name, canMove: false }
 }
 
@@ -753,9 +756,13 @@ async function siteFolders () {
   // a new history and leave every reader of the old one behind.
   const histories = await historiesOnDisk()
   const ownHistory = new Set(histories.map(history => history.series))
+  // The folder a history records it is published from is that site, always.
+  // Its recorded name counts only until it has such a folder: after that the
+  // old name is free for another site.
   const recordedName = new Map(histories
-    .filter(history => history.name && history.name !== history.series)
-    .map(history => [history.name, history.series]))
+    .map(history => [history.folder ?? history.name, history.series])
+    .filter(([name, series]) => name && seriesOfName(name) !== series))
+  const byOwnName = new Set()
 
   const found = new Map()
   const clashing = new Set()
@@ -776,6 +783,7 @@ async function siteFolders () {
       problem = err
     }
     const named = recordedName.get(entry.name)
+    if (series) byOwnName.add(series)
     if (named && !(series && ownHistory.has(series))) {
       sayOnce(`named:${entry.name}`, `${folder} is the site “${named}”: its history ` +
         `was published under the name “${entry.name}”.\n`)
@@ -796,8 +804,21 @@ async function siteFolders () {
       continue
     }
     const name = movedSiteName?.folder === folder ? movedSiteName.name : entry.name
-    if (found.has(series)) clashing.add(series)
-    else found.set(series, { name, series, folder })
+    const ownName = series === seriesOfName(entry.name)
+    const already = found.get(series)
+    if (already && already.ownName !== ownName) {
+      // A folder named after the series and one only bearing the site's old
+      // name: the first is the site. The other is not published, rather than
+      // signed as the next version of a site it may have nothing to do with.
+      const other = ownName ? already : { name: entry.name }
+      sayOnce(`old-name:${other.name}`, `Not published: “${other.name}” is the name ` +
+        `“${series}” was once published under, and “${series}” has a folder of its ` +
+        'own. Call it something else to publish it as a site.\n')
+      if (ownName) found.set(series, { name, series, folder, ownName })
+      continue
+    }
+    if (already) clashing.add(series)
+    else found.set(series, { name, series, folder, ownName })
   }
 
   for (const series of clashing) {
@@ -805,7 +826,16 @@ async function siteFolders () {
     sayOnce(`clash:${series}`, 'Not published: more than one folder is the site ' +
       `“${series}” (names are compared without case). Rename one of them.\n`)
   }
-  return [...found.values()]
+  return [...found.values()].map(({ ownName, ...site }) => site)
+}
+
+/** The series a folder's own name makes, or null when it makes none. */
+function seriesOfName (name) {
+  try {
+    return normalizeSite(name)
+  } catch {
+    return null
+  }
 }
 
 /** Every history in the data directory, whether or not its folder is still here. */
@@ -893,6 +923,7 @@ async function historiesOnDisk () {
       name: state.siteName ?? state.site,
       key: state.key ?? null,
       oneSite: state.layout === 'one-site',
+      folder: state.folder ?? null,
       path,
       base,
       state
@@ -973,6 +1004,7 @@ class Site {
     // magnet with a new name for the same bytes.
     if (!this.fixedName && usableFolderName(state.siteName)) this.name = state.siteName
     this.flaggedOneSite = state.layout === 'one-site'
+    this.recordedFolder = state.folder ?? null
     this.versions = (Array.isArray(state.versions) ? state.versions : []).map(version => ({
       ...version,
       // Relative to this site's folder. Older files recorded absolute paths,
@@ -994,6 +1026,9 @@ class Site {
       // Served from the top of the content directory, read-only. Only such a
       // history may claim an index.html found there; see whichOneSite.
       ...(this.fixedName ? { layout: 'one-site' } : {}),
+      // The folder it is published from, once it has one: from then on a
+      // folder bearing its old name is not taken for it.
+      ...(this.folder && !this.fixedName ? { folder: basename(this.folder) } : {}),
       key: identity?.hex ?? null,
       versions: this.versions.map(version => ({
         ...version, dir: relative(this.dataDir, version.dir).split(sep).join('/')
@@ -1410,7 +1445,8 @@ for (const site of [...sites.values()]) {
   // Marks a one-site history as such, and unmarks one whose content has since
   // moved into a folder: a stale mark would let a stray index.html at the top
   // claim to be this site.
-  if ((site.fixedName || site.folder) && site.fixedName !== Boolean(site.flaggedOneSite)) {
+  if (((site.fixedName || site.folder) && site.fixedName !== Boolean(site.flaggedOneSite)) ||
+      (site.folder && !site.fixedName && site.recordedFolder !== basename(site.folder))) {
     await site.save()
   }
   if (!site.folder && site.versions.length === 0) {
