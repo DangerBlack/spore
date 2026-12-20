@@ -6557,15 +6557,31 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
   await rm(join(site, 'Notes'), { recursive: true })
 
   // An index.html left at the top after the move. Read as the one-site layout
-  // it would sweep every site into one and publish it to that site's readers.
+  // it would sweep every site into one and publish it to that site's readers;
+  // refused, one mis-copied file would take every site down. It is ignored.
   await writeFile(join(site, 'index.html'), '<h1>stray</h1>')
   const stray = await start()
-  check('a stray index.html beside the sites is refused, and nothing moves',
-    stray.exited === 1 && /is the one-site layout, but/.test(stray.out) &&
-      existsSync(join(site, 'notes', 'index.html')) &&
+  check('a stray index.html beside the sites is ignored: nothing moves, the sites are served',
+    stray.exited === null && /is ignored/.test(stray.out) &&
+      existsSync(join(site, 'index.html')) && existsSync(join(site, 'notes', 'index.html')) &&
+      /Seeding “restart-me” — 2 versions/.test(stray.out) &&
       (await hashes(join(history, 'versions.json'))).length === 2,
-    stray.out.split('\n').find(line => /one-site/.test(line)) ?? `exit ${stray.exited}`)
+    stray.out.split('\n').find(line => /ignored|one-site/.test(line)) ?? `exit ${stray.exited}`)
   await rm(join(site, 'index.html'))
+
+  // Copies of a history kept beside it — a backup, one moved aside — are the
+  // operator's. They must neither be seeded nor stand in the way of the real one.
+  const { cp } = await import('node:fs/promises')
+  await cp(join(data, 'notes'), join(data, 'notes.bak'), { recursive: true })
+  await cp(join(data, 'notes'), join(data, '.notes-old'), { recursive: true })
+  const backups = await start()
+  check('a backup of a history beside it is left alone, and the real one served',
+    backups.exited === null && /Seeding “notes” — 1 version/.test(backups.out) &&
+      existsSync(join(data, 'notes.bak', 'versions.json')) &&
+      existsSync(join(data, '.notes-old', 'versions.json')),
+    backups.out.split('\n').filter(line => /notes/.test(line)).slice(0, 3).join(' | '))
+  await rm(join(data, 'notes.bak'), { recursive: true })
+  await rm(join(data, '.notes-old'), { recursive: true })
 
   // A history moved by hand into a folder named after the site, in its case,
   // rather than after its series. Skipped, the site's folder would start a
@@ -6625,10 +6641,11 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
   const swept = await start({
     SPORE_CONTENT: fresh, SPORE_DATA: join(root, 'fresh-data'), SPORE_SITE_NAME: '', SPORE_SITE: ''
   })
-  check('an index.html beside the only site, which is in a folder, is refused',
-    /Seeding “blog” — 1 version/.test(single.out) && swept.exited === 1 &&
+  check('an index.html beside the only site, which is in a folder, is not taken for it',
+    /Seeding “blog” — 1 version/.test(single.out) && swept.exited === null &&
+      /is ignored/.test(swept.out) &&
       existsSync(join(fresh, 'Blog', 'index.html')) && existsSync(join(fresh, 'index.html')),
-    swept.out.split('\n').find(line => /one-site/.test(line)) ?? `exit ${swept.exited}`)
+    swept.out.split('\n').find(line => /ignored|one-site/.test(line)) ?? `exit ${swept.exited}`)
 
   // And with that folder gone altogether: new files at the top are not that
   // site's next version, only because its history is the only one here.
@@ -6637,8 +6654,29 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
     SPORE_CONTENT: fresh, SPORE_DATA: join(root, 'fresh-data'), SPORE_SITE_NAME: '', SPORE_SITE: ''
   })
   check('a history from a folder of its own never claims files at the top',
-    claimed.exited === 1 && existsSync(join(fresh, 'index.html')) && !existsSync(join(fresh, 'blog')),
-    claimed.out.split('\n').find(line => /one-site/.test(line)) ?? `exit ${claimed.exited}`)
+    /is ignored/.test(claimed.out) && existsSync(join(fresh, 'index.html')) &&
+      !existsSync(join(fresh, 'blog')) && !/Moved the site/.test(claimed.out),
+    claimed.out.split('\n').find(line => /ignored|one-site|Moved/.test(line)) ?? `exit ${claimed.exited}`)
+
+  // Read-only, one site, served whole as before; then a section with a page
+  // of its own is added. Nothing can be moved, so there is nothing to sweep,
+  // and a restart must serve it as the running seeder would have.
+  const ro = join(root, 'ro')
+  await mkdir(ro)
+  await writeFile(join(ro, 'index.html'), '<h1>read-only</h1>')
+  const roEnv = { SPORE_CONTENT: ro, SPORE_DATA: join(root, 'ro-data'), SPORE_SITE_NAME: 'ro-site', SPORE_SITE: '' }
+  await chmod(ro, 0o555)
+  const roFirst = await start(roEnv)
+  await chmod(ro, 0o755)
+  await mkdir(join(ro, 'about'))
+  await writeFile(join(ro, 'about', 'index.html'), '<h1>about</h1>')
+  await chmod(ro, 0o555)
+  const roAgain = await start(roEnv)
+  await chmod(ro, 0o755)
+  check('a read-only site that gained a section starts again, served whole',
+    /Seeding “ro-site” — 1 version/.test(roFirst.out) && roAgain.exited === null &&
+      /Seeding “ro-site” — 2 versions/.test(roAgain.out) && !existsSync(join(ro, 'ro-site')),
+    roAgain.out.split('\n').find(line => /one-site|Seeding|stays/.test(line)) ?? `exit ${roAgain.exited}`)
 
   await rm(root, { recursive: true, force: true })
 }

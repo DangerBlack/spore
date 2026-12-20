@@ -458,19 +458,25 @@ It needs `site/` mounted writable, as the compose file now does. Mounted
 read-only, nothing in it is moved, the history still is, and the site is
 served exactly as before; it says so at startup, and on every start after.
 
-Every check comes before any move, so a seeder that refuses leaves both
-folders exactly as it found them, and an interrupted move finishes on the next
-start.
+Every check comes before `site/` or the old history is moved, so a seeder that
+refuses leaves them as it found them, and an interrupted move finishes on the
+next start. (The one thing done earlier is putting a history whose folder is
+its series spelled another way — `data/Blog/` for `blog` — where it belongs;
+nothing is lost by it.)
 
 It refuses rather than guess:
 
 - a history signed by another key than the passphrase gives — publishing under
   it would leave its readers where they are;
 - a `SPORE_SITE` naming another series than the history;
-- an `index.html` at the top of `site/` once any site has a folder of its own,
-  or beside a folder holding a page of its own that the site never published —
-  moving it would sweep another site into this one;
+- an `index.html` at the top beside a folder holding a page of its own that the
+  site never published — moving it might sweep another site into this one;
 - a history in both places.
+
+Once any site has a folder of its own, an `index.html` at the top of `site/` is
+not the old layout. It is ignored, with a line in the log saying so, and the
+sites go on being served. Copies of a history kept in `data/` — `data/blog.bak`,
+a hidden `data/.blog-old` — are yours: left alone, and never seeded.
 
 To do it by hand instead, stop the seeder, then:
 
@@ -480,10 +486,10 @@ mkdir data/my-site && mv data/versions.json data/versions data/my-site/
 ```
 
 where `my-site` is the `"site"` recorded in `data/versions.json`. A history put
-in a folder named otherwise — `data/My-Site/` — is moved to the right one on
-the next start, so a slip here costs nothing; one that cannot be (the right
-folder is taken, or the file is unreadable) is not seeded, its site is not
-started over, and the status reports it under `blocked`. The old
+in a folder that is its series spelled another way — `data/My-Site/` — is
+moved to the right one on the next start, so a slip here costs nothing. An
+unreadable history is not seeded, its site is not started over, and the status
+reports it under `blocked`. The old
 `versions.json` names absolute paths under `/data/versions/`; the seeder finds
 each version under its new folder by number, so the file needs no editing.
 

@@ -75,9 +75,9 @@
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import {
-  chmod, chown, cp, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile
+  access, chmod, chown, cp, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile
 } from 'node:fs/promises'
-import { existsSync, openAsBlob } from 'node:fs'
+import { constants as fsConstants, existsSync, openAsBlob } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { DEFAULT_TRACKERS } from '../js/config.js'
@@ -449,8 +449,13 @@ async function whichOneSite (legacy) {
     published = await foldersPublishedIn(history.state, history.base)
   } else if (histories.length > 0 || blocked.size > 0) {
     // Sites in folders of their own: an index.html at the top is not one of
-    // them, and none of their histories may claim it.
-    stray(`this seeder already holds sites in folders of their own (${listed(histories)})`)
+    // them, and none of their histories may claim it. Nothing is moved and
+    // nothing at the top is published, so the sites go on being served — one
+    // mis-copied file is not a reason to take them all down.
+    console.error(`${here} is ignored: this seeder holds sites in folders of their ` +
+      `own (${listed(histories)}), and a page at the top belongs to none of them. ` +
+      'Move it into the folder of the site it belongs to.\n')
+    return null
   } else {
     name = namedSiteName ?? basename(contentPath)
     try {
@@ -482,10 +487,19 @@ async function whichOneSite (legacy) {
     if (namedSiteName != null) name = namedSiteName
   }
 
+  // Read-only, nothing will be moved and the directory is served whole, as it
+  // always was; there is nothing to sweep, so nothing to refuse.
+  let canMove = true
+  try {
+    await access(contentPath, fsConstants.W_OK)
+  } catch {
+    canMove = false
+  }
+
   // A folder holding a page of its own is either one of this site's pages or
   // a site. The newest version says which: what it published is the site's,
   // and anything else may be a site that moving would sweep into this one.
-  if (!moving) {
+  if (!moving && canMove) {
     const strangers = (await readdir(contentPath, { withFileTypes: true }))
       .filter(entry => entry.isDirectory() && !skippedWhenWalking(entry.name) &&
         existsSync(join(contentPath, entry.name, 'index.html')) && !published.has(entry.name))
@@ -500,7 +514,7 @@ async function whichOneSite (legacy) {
           `one site, put all of it in a folder of its own, ${join(contentPath, '<name>')}/`)
     }
   }
-  return { series, name }
+  return { series, name, canMove }
 }
 
 /** The folder a one-site content directory moves into. */
@@ -530,6 +544,24 @@ function oneSiteFolderName ({ series, name }) {
  */
 async function gatherOneSite (one) {
   const moving = join(contentPath, MOVING)
+  if (!one.canMove) {
+    // A move interrupted earlier holds part of the site; publishing what is
+    // left at the top would offer readers a site with pages missing.
+    if (existsSync(moving)) {
+      console.error(`${moving} holds part of the site, from a move that was ` +
+        `interrupted, and ${contentPath} cannot be written to finish it. Nothing is ` +
+        'published. Mount it writable to let the move finish, or move what is in ' +
+        `${MOVING} back yourself.`)
+      process.exit(1)
+    }
+    oneSite = true
+    console.log(`The site in ${contentPath} stays where it is (it cannot be written), ` +
+      'and is served as one site, as before.\n' +
+      `To seed more than one site from here, mount ${contentPath} writable and ` +
+      'restart: this site will be moved into a folder of its own, and another site ' +
+      'is then one more folder beside it.\n')
+    return
+  }
   const folderName = oneSiteFolderName(one)
   if (!usableFolderName(folderName)) {
     oneSite = true
@@ -549,11 +581,18 @@ async function gatherOneSite (one) {
     }
     await rename(moving, target)
   } catch (err) {
-    // Put back whatever was moved, so the folder is as the operator left it.
-    for (const entry of moved) {
+    // Put back everything gathered, by this attempt or an interrupted one, so
+    // the folder is as the operator left it before any move began.
+    const gathered = await readdir(moving).catch(() => moved)
+    for (const entry of gathered) {
       await rename(join(moving, entry), join(contentPath, entry)).catch(() => {})
     }
     await rmdir(moving).catch(() => {})
+    if (existsSync(moving)) {
+      console.error(`Could not put everything in ${moving} back (${err.code ?? err.message}). ` +
+        'Nothing is published: move what is left there back yourself.')
+      process.exit(1)
+    }
     // Permissions, a read-only mount, or a file mounted into the folder on its
     // own: all things the operator set up, and all served as before.
     if (!['EACCES', 'EPERM', 'EROFS', 'EBUSY', 'EXDEV'].includes(err.code)) {
@@ -711,28 +750,37 @@ async function siteFolders () {
  */
 async function tidyHistories () {
   for (const entry of await readdir(dataPath, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue
+    // Hidden folders are the operator's: a backup, a history moved aside.
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
     const path = join(dataPath, entry.name, 'versions.json')
     if (!existsSync(path)) continue
     let state
     try {
       state = JSON.parse(await readFile(path, 'utf8'))
     } catch (err) {
+      // Only the folder a series names speaks for it; a damaged copy beside
+      // it says nothing about the real one.
       const guess = seriesOfFolder(entry.name)
-      if (guess) blocked.add(guess)
+      if (guess && historyFolderFor(guess) === entry.name) blocked.add(guess)
       console.error(`${path} cannot be read (${err.message}). Its site is not seeded, ` +
         'and not started over either: repair it.\n')
       continue
     }
     const proper = historyFolderFor(state.site)
     if (proper === entry.name) continue
-    const series = state.site ?? seriesOfFolder(entry.name)
-    if (!proper || existsSync(join(dataPath, proper))) {
-      if (series) blocked.add(series)
-      console.error(`${path} is the history of “${state.site ?? ''}”, which belongs in ` +
-        `${proper ? join(dataPath, proper) : 'no folder at all'}` +
-        (proper ? ', and that is taken' : '') + '. It is not seeded, and the site is ' +
-        'not started over: put the right history in the right folder.\n')
+    // Only the series' own name spelled another way — `Blog` for `blog` — is a
+    // misplaced history. Anything else (`blog.bak`, `blog-old`) is a copy the
+    // operator put there, and is theirs: left alone, never seeded, and never
+    // allowed to stand in the way of the real one.
+    if (!proper || seriesOfFolder(entry.name) !== state.site) {
+      console.log(`${join(dataPath, entry.name)} holds a copy of the history of ` +
+        `“${state.site ?? ''}”; it is left alone and not seeded.\n`)
+      continue
+    }
+    if (existsSync(join(dataPath, proper))) {
+      console.error(`Both ${join(dataPath, entry.name)} and ${join(dataPath, proper)} ` +
+        `hold a history of “${state.site}”. ${join(dataPath, proper)} is the one ` +
+        'seeded; keep the one you mean there, and move the other aside.\n')
       continue
     }
     await rename(join(dataPath, entry.name), join(dataPath, proper))
@@ -850,6 +898,7 @@ class Site {
     // only in case is the same site, and should not hand its readers a new
     // magnet with a new name for the same bytes.
     if (!this.fixedName && usableFolderName(state.siteName)) this.name = state.siteName
+    this.flaggedOneSite = state.layout === 'one-site'
     this.versions = (Array.isArray(state.versions) ? state.versions : []).map(version => ({
       ...version,
       // Relative to this site's folder. Older files recorded absolute paths,
@@ -1253,11 +1302,11 @@ function seedFrom (dir, name) {
 // Every check first, then the moves: a seeder that refuses must leave the
 // folders exactly as it found them, or the operator who goes back to the
 // previous image to get going again meets a layout it would misread.
-const legacy = await readOneSiteHistory()
 await tidyHistories()
+const legacy = await readOneSiteHistory()
 if (existsSync(join(contentPath, 'index.html')) || existsSync(join(contentPath, MOVING))) {
   theOneSite = await whichOneSite(legacy)
-  await gatherOneSite(theOneSite)
+  if (theOneSite) await gatherOneSite(theOneSite)
 }
 if (legacy) await adoptOneSiteHistory(legacy, theOneSite)
 
@@ -1281,9 +1330,10 @@ for (const site of [...sites.values()]) {
     continue
   }
   await site.restore()
-  // Marks a one-site history as such, which a history moved from the old
-  // layout without its content has not been yet.
-  if (site.fixedName) await site.save()
+  // Marks a one-site history as such, and unmarks one whose content has since
+  // moved into a folder: a stale mark would let a stray index.html at the top
+  // claim to be this site.
+  if (site.fixedName !== Boolean(site.flaggedOneSite)) await site.save()
   if (!site.folder && site.versions.length === 0) {
     // A history whose folder is gone and whose every version is gone with it:
     // nothing to serve, and nobody left to tell.
@@ -1295,8 +1345,15 @@ for (const site of [...sites.values()]) {
   // is seen as an edit at the next look rather than folded into this one.
   let published = null
   try {
-    if (site.folder) signatures.set(site.series, await contentSignature(site.folder))
-    published = site.folder ? await site.publish({ firstRun: true }) : null
+    if (site.folder && !existsSync(join(site.folder, 'index.html'))) {
+      // Not a site any more, whatever is left in it: published, its readers
+      // would be offered a version with no page to open.
+      console.error(`${site.folder} has no index.html; nothing is published for ` +
+        `“${site.name}” until it has one.\n`)
+    } else if (site.folder) {
+      signatures.set(site.series, await contentSignature(site.folder))
+      published = await site.publish({ firstRun: true })
+    }
   } catch (err) {
     // One site's unreadable file is that site's problem. The others are
     // served, this one reports itself incomplete, and the next look retries.
