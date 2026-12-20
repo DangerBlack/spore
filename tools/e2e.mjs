@@ -6678,6 +6678,45 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
       /Seeding “ro-site” — 2 versions/.test(roAgain.out) && !existsSync(join(ro, 'ro-site')),
     roAgain.out.split('\n').find(line => /one-site|Seeding|stays/.test(line)) ?? `exit ${roAgain.exited}`)
 
+  // The same read-only site started while its page at the top is missing — a
+  // volume mounted late, a deploy that empties and refills the folder. Its
+  // sections must not become sites, nor the site a history nobody publishes to.
+  await chmod(ro, 0o755)
+  await rename(join(ro, 'index.html'), join(root, 'ro-index.html'))
+  await chmod(ro, 0o555)
+  const roMissing = await start(roEnv)
+  await chmod(ro, 0o755)
+  await rename(join(root, 'ro-index.html'), join(ro, 'index.html'))
+  await chmod(ro, 0o555)
+  const roBack = await start(roEnv)
+  await chmod(ro, 0o755)
+  const roState = JSON.parse(await readFile(join(root, 'ro-data', 'ro-site', 'versions.json'), 'utf8'))
+  check('a one-site layout missing its page waits for it, and takes it up again',
+    /is missing/.test(roMissing.out) && !existsSync(join(root, 'ro-data', 'about')) &&
+      /Seeding “ro-site” — 2 versions/.test(roBack.out) && roState.layout === 'one-site' &&
+      !existsSync(join(root, 'ro-data', 'about')),
+    (roMissing.out.split('\n').find(line => /missing|about/.test(line)) ?? '') + ' / ' +
+      (roBack.out.split('\n').find(line => /Seeding/.test(line)) ?? `exit ${roBack.exited}`))
+
+  // Moved by hand into folders named after SPORE_SITE_NAME, which is not the
+  // series when SPORE_SITE says otherwise. Both folders are that site.
+  const named = join(root, 'named')
+  await mkdir(named)
+  await writeFile(join(named, 'index.html'), '<h1>portfolio</h1>')
+  const namedEnv = { SPORE_CONTENT: named, SPORE_DATA: join(root, 'named-data'), SPORE_SITE_NAME: 'Portfolio', SPORE_SITE: 'folio' }
+  const namedFirst = await start(namedEnv)
+  const namedBefore = (await readdir(join(root, 'named-data')))
+  await rename(join(named, 'folio'), join(named, 'Portfolio'))
+  await rename(join(root, 'named-data', 'folio'), join(root, 'named-data', 'Portfolio'))
+  const namedAgain = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
+  check('folders named after the site\'s recorded name are that site, not a new one',
+    /Seeding “Portfolio” — 1 version/.test(namedFirst.out) &&
+      JSON.stringify(namedBefore) === '["folio"]' &&
+      /Seeding “Portfolio” — 1 version/.test(namedAgain.out) && /Site \(series\): folio/.test(namedAgain.out) &&
+      JSON.stringify(await readdir(join(root, 'named-data'))) === '["folio"]',
+    `${JSON.stringify(await readdir(join(root, 'named-data')))}; ` +
+      namedAgain.out.split('\n').filter(line => /Seeding|series|Portfolio/.test(line)).slice(0, 3).join(' | '))
+
   await rm(root, { recursive: true, force: true })
 }
 
