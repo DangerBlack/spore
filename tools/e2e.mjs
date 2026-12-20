@@ -3993,6 +3993,17 @@ async function checkLargeSitesFetchedAsRead () {
     fetchWhole(stalled, () => {}, { stallMs: 300 }).then(() => 'resolved', err => err.message),
     wait(3000).then(() => 'hung')
   ])
+  // A small torrent is taken whole whatever happens to a keep of it: giving
+  // up on the keep must not take that selection with it.
+  const small = Object.assign(new EventEmitter(), {
+    ready: true, done: false, length: 1000, pieces: new Array(4).fill(0),
+    bitfield: { get: i => i < 2 },
+    select () {},
+    deselect () { this.deselected = true }
+  })
+  await fetchWhole(small, () => {}, { stallMs: 300 }).catch(() => {})
+  check('a keep that gives up on a small torrent leaves it taken whole', !small.deselected)
+
   // A slow peer, still sending one big piece: bytes arrive, whole pieces do
   // not, and that is no stall.
   let trickled = 0

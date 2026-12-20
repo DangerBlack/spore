@@ -16,7 +16,7 @@
  * refuse, and they may change their mind.
  */
 
-import { KEEP_IN_MEMORY_BYTES, KEEP_STALL_MS } from './config.js'
+import { KEEP_IN_MEMORY_BYTES, KEEP_STALL_MS, WHOLE_SITE_BYTES } from './config.js'
 import { IdbChunkStore, deleteSite, getSite, listSites, putChunks, putSite, requestPersistence, usage } from './idb.js'
 
 /** Pieces per IndexedDB transaction: enough to be quick, small enough to not stall. */
@@ -162,8 +162,10 @@ export function fetchWhole (torrent, onProgress = () => {}, { stallMs = KEEP_STA
     const finish = err => {
       clearInterval(timer)
       // Given up: what was selected to keep it is not fetched on behind the
-      // reader's back, in memory where there is no OPFS.
-      if (err && selected && !torrent.destroyed) torrent.deselect?.(...selected)
+      // reader's back, in memory where there is no OPFS. Only for a torrent
+      // fetched as it is read: a small one is taken whole anyway (swarm.js),
+      // and WebTorrent's deselect would take that selection with it.
+      if (err && selected && !torrent.destroyed && !(torrent.length <= WHOLE_SITE_BYTES)) torrent.deselect?.(...selected)
       torrent.removeListener('ready', start)
       torrent.removeListener('done', onDone)
       torrent.removeListener('error', finish)
