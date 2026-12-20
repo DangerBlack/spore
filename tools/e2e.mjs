@@ -6706,6 +6706,10 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
   const namedEnv = { SPORE_CONTENT: named, SPORE_DATA: join(root, 'named-data'), SPORE_SITE_NAME: 'Portfolio', SPORE_SITE: 'folio' }
   const namedFirst = await start(namedEnv)
   const namedBefore = (await readdir(join(root, 'named-data')))
+  // As a history written before many sites reads: no folder recorded.
+  const namedStatePath = join(root, 'named-data', 'folio', 'versions.json')
+  const { folder: _, ...namedState } = JSON.parse(await readFile(namedStatePath, 'utf8'))
+  await writeFile(namedStatePath, JSON.stringify(namedState))
   await rename(join(named, 'folio'), join(named, 'Portfolio'))
   await rename(join(root, 'named-data', 'folio'), join(root, 'named-data', 'Portfolio'))
   const namedAgain = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
@@ -6716,6 +6720,27 @@ async function checkTheSeederHoldsManySites ({ site, own, data, start, root }) {
       JSON.stringify(await readdir(join(root, 'named-data'))) === '["folio"]',
     `${JSON.stringify(await readdir(join(root, 'named-data')))}; ` +
       namedAgain.out.split('\n').filter(line => /Seeding|series|Portfolio/.test(line)).slice(0, 3).join(' | '))
+
+  const namedStill = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
+  check('and stays that site on every restart after',
+    /Site \(series\): folio/.test(namedStill.out) &&
+      JSON.stringify(await readdir(join(root, 'named-data'))) === '["folio"]',
+    namedStill.out.split('\n').filter(line => /series/.test(line)).join(' | '))
+
+  // Once the site is published from a folder named after its series, its old
+  // name is free: a new folder called that is a new site, not its next version.
+  await rename(join(named, 'Portfolio'), join(named, 'folio'))
+  await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
+  await rename(join(named, 'folio'), join(root, 'folio-away'))
+  await mkdir(join(named, 'Portfolio'))
+  await writeFile(join(named, 'Portfolio', 'index.html'), '<h1>something unrelated</h1>')
+  const freed = await start({ ...namedEnv, SPORE_SITE_NAME: '', SPORE_SITE: '' })
+  const folioVersions = JSON.parse(await readFile(join(root, 'named-data', 'folio', 'versions.json'), 'utf8')).versions.length
+  check('an old name is not taken for the site once it has a folder of its own',
+    /Site \(series\): portfolio/.test(freed.out) && folioVersions === 1 &&
+      !/Offering \w+ to readers of 1 older version of “Portfolio”/.test(freed.out),
+    `folio has ${folioVersions} version(s); ` +
+      freed.out.split('\n').filter(line => /series|Offering/.test(line)).join(' | '))
 
   await rm(root, { recursive: true, force: true })
 }

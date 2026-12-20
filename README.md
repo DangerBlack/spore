@@ -446,8 +446,9 @@ the new image:
 
 where the series and the name are the `site` and `siteName` recorded in
 `data/versions.json` — the ones its readers are on — not whatever `.env` says
-now. (The folder takes the series instead of the name when the name is not a
-usable series, such as one with a space; the torrent keeps the name.) A
+now. (The folder takes the series instead of the name when the name is not the
+series itself — `My Blog`, or `docs` for the series `blog`; the torrent keeps
+the name.) A
 `SPORE_SITE` that names another series is refused rather than followed.
 
 Every frozen version moves byte for byte, so every magnet stays what it was and
@@ -494,7 +495,9 @@ where `my-site` is the `"site"` recorded in `data/versions.json`. Folders named
 after the site instead — its `"siteName"`, which is what `SPORE_SITE_NAME` was,
 even when that differs from `SPORE_SITE` — are recognised too: the history is
 moved to the folder its series names, and the content folder is taken as that
-site rather than a new one. So is the series spelled in another case,
+site rather than a new one. That holds until the site has been published from
+a folder: the history then records which, and from then on the old name is
+free — a new folder called that is a new site. So is the series spelled in another case,
 `data/My-Site/`. A slip here costs nothing. An
 unreadable history is not seeded, its site is not started over, and the status
 reports it under `blocked`. The old
