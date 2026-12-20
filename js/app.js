@@ -715,8 +715,10 @@ const appKeeper = {
       })
     } finally {
       keeping.delete(torrent)
+      // Read first, then checked: the reader may move on during the read.
+      const keptNow = await isKept(torrent.infoHash)
       if (current?.torrent === torrent) {
-        ui.keep.checked = await isKept(torrent.infoHash)
+        ui.keep.checked = keptNow
         ui.keep.disabled = false
       }
       const left = keepingFor.get(site) - 1
@@ -2216,6 +2218,13 @@ async function onKeepToggle () {
   // write over another site's status bar, or replace another site with an
   // error page.
   const onScreen = () => current?.torrent === torrent
+  // A site may have started keeping or forgetting it while the reader was
+  // asked: one at a time, and this one gives way.
+  if (keeping.has(torrent) || forgettingNow.has(torrent.infoHash)) {
+    ui.keep.checked = await isKept(torrent.infoHash)
+    ui.keep.disabled = true
+    return
+  }
   ui.keep.disabled = true
   keeping.add(torrent)
   try {

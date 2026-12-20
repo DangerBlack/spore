@@ -851,7 +851,13 @@ audio.addEventListener('pause', playingState)
 audio.addEventListener('ended', () => step(1))
 audio.addEventListener('waiting', () => say('Fetching from the swarm…'))
 audio.addEventListener('playing', () => say(''))
-audio.addEventListener('error', () => say('This track could not be played. Is anyone seeding it?'))
+audio.addEventListener('error', () => {
+  // Spore may have closed the album (forgotten from its Kept list, say): its
+  // addresses are gone with it, and clicking it in the library opens it again.
+  if (queue) opened.delete(queue.album.infoHash)
+  say('This track could not be played. Click the album in your library to open it again.')
+  renderLibrary()
+})
 
 $('position').addEventListener('input', () => { seeking = true })
 $('position').addEventListener('change', () => {
